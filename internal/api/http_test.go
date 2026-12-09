@@ -24,3 +24,18 @@ func TestSafeOperationalGuidance(t *testing.T) {
 		}
 	}
 }
+
+func TestPageLimit(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{
+		{"", 100}, {"1", 1}, {"500", 500}, {"0", 0}, {"-1", 0},
+		{"501", 0}, {"4294967297", 0}, {"18446744073709551616", 0}, {"abc", 0},
+	} {
+		got, err := pageLimit(tc.raw, 100)
+		if got != tc.want || (err != nil) != (tc.want == 0) {
+			t.Errorf("pageLimit(%q) = %d, %v", tc.raw, got, err)
+		}
+	}
+}

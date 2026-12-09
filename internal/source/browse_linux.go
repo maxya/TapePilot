@@ -2,10 +2,11 @@ package source
 
 import (
 	"errors"
-	"golang.org/x/sys/unix"
 	"io"
 	"os"
 	"sort"
+
+	"golang.org/x/sys/unix"
 )
 
 type Child struct {
@@ -31,7 +32,8 @@ func Browse(root, selection string) ([]Child, error) {
 	if e != nil {
 		return nil, ErrUnsafe
 	}
-	f := os.NewFile(uintptr(fd), selection)
+	// ReadDir uses the open descriptor. Give errors a fixed diagnostic name.
+	f := os.NewFile(uintptr(fd), "source directory")
 	defer f.Close()
 	rows, e := f.ReadDir(10001)
 	if e != nil && !errors.Is(e, io.EOF) {

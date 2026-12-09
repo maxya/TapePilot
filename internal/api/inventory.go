@@ -94,12 +94,12 @@ func (c *console) volumes(w http.ResponseWriter, q *http.Request) (any, error) {
 	if err != nil || cur.ID != 0 {
 		return nil, ErrInput
 	}
-	limit, err := pageNumber(q.URL.Query().Get("limit"), 500, 500)
-	if err != nil || limit == 0 {
+	limit, err := pageLimit(q.URL.Query().Get("limit"), 500)
+	if err != nil {
 		return nil, ErrInput
 	}
-	rows, err := c.r.Store.SearchVolumes(q.Context(), q.URL.Query().Get("q"), cur.Value, cur.UUID, int(limit))
-	if err == nil && len(rows) == int(limit) {
+	rows, err := c.r.Store.SearchVolumes(q.Context(), q.URL.Query().Get("q"), cur.Value, cur.UUID, limit)
+	if err == nil && len(rows) == limit {
 		last := rows[len(rows)-1]
 		nextCursor(w, cursor{Value: last.CreatedAt, UUID: last.ID})
 	}

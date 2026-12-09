@@ -123,6 +123,17 @@ func body(w http.ResponseWriter, r *http.Request, dest any) error {
 	}
 	return nil
 }
+func pageLimit(raw string, fallback int) (int, error) {
+	if raw == "" {
+		return fallback, nil
+	}
+	limit, err := strconv.Atoi(raw)
+	if err != nil || limit < 1 || limit > 500 {
+		return 0, ErrInput
+	}
+	return limit, nil
+}
+
 func pageNumber(raw string, fallback, max int64) (int64, error) {
 	if raw == "" {
 		return fallback, nil

@@ -276,12 +276,12 @@ func (c *console) archives(w http.ResponseWriter, q *http.Request) (any, error) 
 		return nil, e
 	}
 	v := q.URL.Query()
-	limit, e := pageNumber(v.Get("limit"), 100, 500)
-	if e != nil || limit == 0 {
+	limit, e := pageLimit(v.Get("limit"), 100)
+	if e != nil {
 		return nil, ErrInput
 	}
-	rows, e := c.r.Store.ListArchives(q.Context(), store.ArchiveQuery{VolumeID: v.Get("volume_id"), Limit: int(limit), AfterCreatedAt: cur.Value, AfterID: cur.UUID})
-	if e == nil && len(rows) == int(limit) {
+	rows, e := c.r.Store.ListArchives(q.Context(), store.ArchiveQuery{VolumeID: v.Get("volume_id"), Limit: limit, AfterCreatedAt: cur.Value, AfterID: cur.UUID})
+	if e == nil && len(rows) == limit {
 		last := rows[len(rows)-1]
 		nextCursor(w, cursor{Value: last.CreatedAt, UUID: last.ID})
 	}
@@ -293,21 +293,21 @@ func (c *console) members(w http.ResponseWriter, q *http.Request) (any, error) {
 		return nil, e
 	}
 	v := q.URL.Query()
-	limit, e := pageNumber(v.Get("limit"), 100, 500)
-	if e != nil || limit == 0 {
+	limit, e := pageLimit(v.Get("limit"), 100)
+	if e != nil {
 		return nil, ErrInput
 	}
 	a := q.PathValue("id")
 	if a == "" {
 		a = v.Get("archive_id")
 	}
-	sq := store.MemberQuery{Text: v.Get("q"), VolumeID: v.Get("volume_id"), VolumeLabel: v.Get("volume_label"), ArchiveID: a, SourceLabel: v.Get("source_label"), JobID: v.Get("job_id"), CreatedAfter: v.Get("created_after"), CreatedBefore: v.Get("created_before"), Limit: int(limit), AfterPath: cur.Value, AfterID: cur.ID}
+	sq := store.MemberQuery{Text: v.Get("q"), VolumeID: v.Get("volume_id"), VolumeLabel: v.Get("volume_label"), ArchiveID: a, SourceLabel: v.Get("source_label"), JobID: v.Get("job_id"), CreatedAfter: v.Get("created_after"), CreatedBefore: v.Get("created_before"), Limit: limit, AfterPath: cur.Value, AfterID: cur.ID}
 	if v.Has("parent_path") {
 		p := v.Get("parent_path")
 		sq.ParentPath = &p
 	}
 	rows, e := c.r.Store.SearchMembers(q.Context(), sq)
-	if e == nil && len(rows) == int(limit) {
+	if e == nil && len(rows) == limit {
 		last := rows[len(rows)-1]
 		nextCursor(w, cursor{Value: last.Path, ID: last.ID})
 	}

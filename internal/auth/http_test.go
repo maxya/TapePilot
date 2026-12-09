@@ -238,7 +238,12 @@ func TestSecureOriginAndCookie(t *testing.T) {
 	r := httptest.NewRequest("GET", "https://tapepilot.example/api/v1/auth/session", nil)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
-	if w.Code != 200 || !w.Result().Cookies()[0].Secure {
+	cookies := w.Result().Cookies()
+	if w.Code != 200 || len(cookies) != 1 {
+		t.Fatal(w.Code, w.Header())
+	}
+	c := cookies[0]
+	if !c.Secure || !c.HttpOnly || c.Name != "__Host-"+cookieName || c.Domain != "" || c.Path != "/" || c.SameSite != http.SameSiteStrictMode {
 		t.Fatal(w.Code, w.Header())
 	}
 }

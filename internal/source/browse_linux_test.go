@@ -19,6 +19,13 @@ func TestBrowseRestrictsDirectoryResolution(t *testing.T) {
 	if e != nil || len(rows) != 2 || !rows[0].Directory || rows[1].Directory {
 		t.Fatal(rows, e)
 	}
+	if err := os.Mkdir(filepath.Join(root, "allowed", "nested"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	children, err := Browse(root, "allowed")
+	if err != nil || len(children) != 1 || children[0] != (Child{Name: "nested", Directory: true}) {
+		t.Fatalf("browse selected directory: %v, %v", children, err)
+	}
 	for _, name := range []string{"redirect", "../outside", "allowed/../redirect"} {
 		if _, e := Browse(root, name); !errors.Is(e, ErrUnsafe) {
 			t.Fatal(name, e)
