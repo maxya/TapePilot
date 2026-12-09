@@ -28,6 +28,7 @@ func TestUnsafeArchiveGraphCorpus(t *testing.T) {
 		{"symlink chain escape", []store.Member{member("a", tar.TypeSymlink, "."), member("b", tar.TypeSymlink, "a/../outside")}},
 		{"symlink cycle", []store.Member{member("a", tar.TypeSymlink, "b"), member("b", tar.TypeSymlink, "a")}},
 		{"hardlink outside", []store.Member{member("a", tar.TypeLink, "../outside")}},
+		{"hardlink forward target", []store.Member{member("a", tar.TypeLink, "b"), member("b", tar.TypeReg, "")}},
 		{"hardlink missing", []store.Member{member("a", tar.TypeLink, "missing")}},
 		{"hardlink cycle", []store.Member{member("a", tar.TypeLink, "b"), member("b", tar.TypeLink, "a")}},
 		{"special device", []store.Member{member("a", tar.TypeChar, "")}},

@@ -1,0 +1,11 @@
+# Local simulator development
+
+For a fresh install, follow the [console quickstart](web-console.md). Create the administrator account at a local terminal before starting the service. The default web address is http://127.0.0.1:8787. The public health check is available through nginx at /api/v1/health. Stop Compose with `docker compose down`. Its state volume survives shutdown.
+
+Use Go 1.26.11 and the Node version in .node-version for native development. Run `make install test test-race lint build compose-check` for local verification (`make build` builds API-only `bin/tapepilot`; `make native` embeds the static console into `bin/tapepilot-native`). Use `scripts/validate-clean-source.sh` to install and validate in a fresh source-only directory. Top-level flags (`-config`, `-lan-config`, `-container`) precede CLI subcommands, while `--*` subcommand flags (`--layout`, `--pdt`, `--confirm-*`, `--publish`) follow positional arguments. The [offline CLI exercise](simulator-cli.md) uses separate private source, restore and state directories.
+
+For the file layout and digest checks, see [independent simulator recovery](simulator-recovery.md). A label already read to disk can be inspected using `tar --extract --to-stdout --file=volume-label.tar tapepilot/volume.json`. The completed payload must remain ordinary PAX TAR readable without the catalog or application. Physical recovery and source hash comparison await qualification.
+
+To exercise the two-host API locally, run `python3 scripts/test-lan-compose.py` as an ordinary user with Docker access and the project Go toolchain. It uses synthetic media, two isolated network peers and a private Compose project. It tests bearer and IP checks, backup, verification, selective restore and existing browser authentication.
+
+`make demo-reset` creates a new private directory in /tmp, initializes two synthetic cartridges and enrolls the sample cartridge. It prints the paths to the config and the local password file. Build the embedded native binary with `make native`, then run `bin/tapepilot-native -config /tmp/tapepilot-demo.EXAMPLE/config.json serve` and sign in as the local administrator on port 8787. Each invocation uses fresh state and retains earlier demonstrations.

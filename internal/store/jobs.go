@@ -94,20 +94,7 @@ func (s *Store) ListJobs(ctx context.Context, limit int) ([]Job, error) {
 	if limit < 1 || limit > 500 {
 		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT "+jobColumns+" FROM jobs ORDER BY created_at DESC,id DESC LIMIT ?", limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Job{}
-	for rows.Next() {
-		j, err := scanJob(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, j)
-	}
-	return out, rows.Err()
+	return s.SearchJobs(ctx, JobQuery{Limit: limit})
 }
 func event(ctx context.Context, tx *sql.Tx, id, code, message string) error {
 	_, err := tx.ExecContext(ctx, "INSERT INTO job_events(job_id,ts,code,message) VALUES(?,?,?,?)", id, stamp(), code, message)

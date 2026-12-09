@@ -104,3 +104,29 @@ func TestStrictProfileAndConfigAndNoDeviceOpen(t *testing.T) {
 		t.Fatal("regular file accepted as tape")
 	}
 }
+
+func TestProfileRejectsWritableFilesAndAliasedAncestors(t *testing.T) {
+	c, _, _ := fixture(t)
+	if err := os.Chmod(c.ProfileFile, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadProfile(c.ProfileFile); err != nil {
+		t.Fatal("ordinary readable administrator profile refused", err)
+	}
+	if err := os.Chmod(c.ProfileFile, 0666); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadProfile(c.ProfileFile); !errors.Is(err, ErrProfile) {
+		t.Fatal("writable profile accepted", err)
+	}
+	if err := os.Chmod(c.ProfileFile, 0600); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "aliased-parent")
+	if err := os.Symlink(filepath.Dir(c.ProfileFile), alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadProfile(filepath.Join(alias, filepath.Base(c.ProfileFile))); !errors.Is(err, ErrProfile) {
+		t.Fatal("profile ancestor alias accepted", err)
+	}
+}

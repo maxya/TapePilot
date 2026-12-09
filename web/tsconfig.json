@@ -4,6 +4,7 @@
   "compilerOptions": {
     "allowImportingTsExtensions": true,
     "strict": true,
+    "noUncheckedIndexedAccess": true,
     "allowJs": true,
     "checkJs": true
   }

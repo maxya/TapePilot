@@ -1,0 +1,5 @@
+# Checked streaming and managed media
+
+GNU tar reads an explicit NUL-delimited list from a private plan. The engine accepts only exact 262144-byte records. A host with mbuffer uses a separate supervised child with fixed arguments. A native simulator host without mbuffer can stream directly through a bounded Go record buffer. Both paths check producer completion and compute an expected digest on complete accepted records. The archive must then be closed and independently read back before publication.
+
+The media scanner hashes the complete logical tape file and stages headers for publication only after the commit matches. It checks two end blocks, exact zero padding to the record boundary and the physical filemark. EOF inside a record or an EOD observation before a filemark fails the scan. Supported managed archives have a bounded member-name index (one million entries and 128 MiB of names). Unsupported semantics require investigation. Metadata schemas stay draft through hardware qualification.

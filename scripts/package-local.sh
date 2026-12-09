@@ -28,12 +28,17 @@ release_run=$(mktemp -d "$release_repo/bin/release-review/run.XXXXXXXX")
 chmod 700 "$release_run"
 release_name=tapepilot-linux-amd64-review
 release_package="$release_run/$release_name"
-mkdir -p "$release_package/web" "$release_package/licenses/go" "$release_package/licenses/npm" "$release_package/docs" "$release_package/licenses/go-toolchain" "$release_run/web-manifest"
+mkdir -p "$release_package/scripts" "$release_package/deploy/systemd" "$release_package/config" "$release_package/api" "$release_package/web" "$release_package/licenses/go" "$release_package/licenses/npm" "$release_package/docs" "$release_package/licenses/go-toolchain" "$release_run/web-manifest"
 ./scripts/build-native.sh
 cp bin/tapepilot-native "$release_package/tapepilot"
 cp -R web/build/. "$release_package/web/"
 cp config/tapepilot.example.yaml "$release_package/tapepilot.example.yaml"
-cp SECURITY.md CONTRIBUTING.md AGENTS.md CODEX_BOOTSTRAP.md NAME_OVERRIDE.md "$release_package/"
+cp config/tapepilot.example.yaml "$release_package/config/"
+cp deploy/native.example.yaml "$release_package/deploy/"
+cp deploy/systemd/tapepilot.service "$release_package/deploy/systemd/"
+cp api/openapi.yaml "$release_package/api/"
+cp scripts/prepare-lan-api.py "$release_package/scripts/"
+cp SECURITY.md CONTRIBUTING.md "$release_package/"
 cp README.md "$release_package/README-original.md"
 cp -R docs/. "$release_package/docs/"
 cp docs/release/README.md "$release_package/README.md"
@@ -99,7 +104,7 @@ status = {
     'project_license': 'pending maintainer selection',
     'physical_hardware_qualification': 'pending',
     'production_release_approved': False,
-    'image_advisory_review': 'check final image reports in docs/VALIDATION_REPORT.md before distribution',
+    'image_advisory_review': 'scan the exact images using docs/runbooks/image-advisories.md before distribution',
     'go': info['GoVersion'],
     'node': node_version,
     'npm': npm_version,

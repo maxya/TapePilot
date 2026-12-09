@@ -124,7 +124,7 @@ func (s *Store) FinishExecution(ctx context.Context, id string, runErr error) er
 		if _, err = tx.ExecContext(ctx, "UPDATE jobs SET state=?,error_code=?,state_version=state_version+1,active_slot=NULL,completed_at=? WHERE id=?", to, code, completed, id); err != nil {
 			return err
 		}
-		if to == domain.RecoveryRequired {
+		if to == domain.RecoveryRequired && (uncertain != 0 || j.Kind != domain.Restore) {
 			if _, err = tx.ExecContext(ctx, "UPDATE volumes SET state='QUARANTINED' WHERE id IN(SELECT volume_id FROM jobs WHERE id=?) AND state!='SEALED'", id); err != nil {
 				return err
 			}

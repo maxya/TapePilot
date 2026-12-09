@@ -7,6 +7,8 @@ import (
 	"github.com/maxya/TapePilot/internal/legacy"
 	"github.com/maxya/TapePilot/internal/store"
 	"net/http"
+	"strings"
+	"unicode/utf8"
 )
 
 func (c *console) inventoryRoutes(m *http.ServeMux) {
@@ -72,12 +74,34 @@ func (c *console) inventoryRoutes(m *http.ServeMux) {
 				return nil, ErrInput
 			}
 		case "legacy":
-			if !p.Confirmed || p.Profile != legacy.SimulatorProfile || c.r.Settings.LegacyRoots[p.SourceID] == "" || len(p.Label) == 0 || len(p.Label) > 256 || p.ExpectedVolumeID != "" {
+			if !p.Confirmed || p.Profile != legacy.SimulatorProfile || c.r.Settings.LegacyRoots[p.SourceID] == "" || len(p.Label) == 0 || len(p.Label) > 256 || !utf8.ValidString(p.Label) || strings.ContainsRune(p.Label, 0) || p.ExpectedVolumeID != "" {
 				return nil, ErrInput
+			}
+			if p.VolumeID != "" {
+				if _, e := uuid.Parse(p.VolumeID); e != nil {
+					return nil, ErrInput
+				}
 			}
 		default:
 			return nil, ErrInput
 		}
 		return c.enqueue(q, domain.Import, "", p)
 	})
+}
+
+func (c *console) volumes(w http.ResponseWriter, q *http.Request) (any, error) {
+	cur, err := getCursor(q)
+	if err != nil || cur.ID != 0 {
+		return nil, ErrInput
+	}
+	limit, err := pageNumber(q.URL.Query().Get("limit"), 500, 500)
+	if err != nil || limit == 0 {
+		return nil, ErrInput
+	}
+	rows, err := c.r.Store.SearchVolumes(q.Context(), q.URL.Query().Get("q"), cur.Value, cur.UUID, int(limit))
+	if err == nil && len(rows) == int(limit) {
+		last := rows[len(rows)-1]
+		nextCursor(w, cursor{Value: last.CreatedAt, UUID: last.ID})
+	}
+	return rows, err
 }

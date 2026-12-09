@@ -4,3 +4,6 @@
 node_modules/
 .svelte-kit/
 build/
+
+/AGENTS.md
+/int-docs/

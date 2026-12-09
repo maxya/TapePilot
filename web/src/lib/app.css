@@ -7,13 +7,26 @@
     BlinkMacSystemFont,
     "Segoe UI",
     sans-serif;
-  color: #20362e;
-  background: #f5f6f2;
+  color: var(--ink);
+  background: var(--bg);
   font-synthesis: none;
+  --ink: #20362e;
+  --bg: #f5f6f2;
+  --surface: #ffffff;
   --forest: #193b31;
-  --muted: #63736b;
+  --muted: #53635b;
   --border: #dce2d9;
+  --control-border: #87968a;
   --green: #24654b;
+  --green-hover: #194b38;
+  --focus-light: #193b31;
+  --focus-dark: #a9c867;
+  --error: #902f25;
+  --error-bg: #fff6f3;
+  --error-border: #e7c8bf;
+  --success: #36562c;
+  --success-bg: #edf5e8;
+  --success-border: #c5d9b3;
 }
 * {
   box-sizing: border-box;
@@ -42,8 +55,9 @@ button:focus-visible,
 a:focus-visible,
 input:focus-visible,
 select:focus-visible,
-textarea:focus-visible {
-  outline: 3px solid #a9c867;
+textarea:focus-visible,
+summary:focus-visible {
+  outline: 3px solid var(--focus-light);
 }
 button {
   border: 1px solid var(--green);
@@ -54,18 +68,18 @@ button {
   font-weight: 650;
   font-size: 0.87rem;
   cursor: pointer;
-  min-height: 42px;
+  min-height: 44px;
 }
 button:hover {
-  background: #194b38;
+  background: var(--green-hover);
 }
 button:disabled {
   cursor: wait;
   opacity: 0.55;
 }
 .secondary {
-  background: white;
-  border-color: #ccd6cc;
+  background: var(--surface);
+  border-color: var(--control-border);
   color: #294c3c;
 }
 .secondary:hover {
@@ -76,7 +90,7 @@ button:disabled {
   padding: 0.3rem 0.5rem;
   background: transparent;
   color: var(--green);
-  min-height: 36px;
+  min-height: 44px;
 }
 .text-button:hover {
   background: #edf3e7;
@@ -232,13 +246,13 @@ select,
 textarea {
   display: block;
   width: 100%;
-  border: 1px solid #bfcbbf;
-  background: white;
-  color: #20362e;
+  border: 1px solid var(--control-border);
+  background: var(--surface);
+  color: var(--ink);
   border-radius: 5px;
   padding: 0.65rem 0.75rem;
   margin-top: 0.35rem;
-  min-height: 43px;
+  min-height: 44px;
 }
 textarea {
   min-height: 85px;
@@ -269,7 +283,24 @@ input[type="checkbox"] {
   display: flex;
   align-items: center;
   gap: 0.3rem;
-  min-height: 40px;
+  min-height: 44px;
+}
+.check-target {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  cursor: pointer;
+}
+.check-target input[type="checkbox"] {
+  margin: 0;
+}
+.table-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
 }
 table {
   width: 100%;

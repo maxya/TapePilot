@@ -273,7 +273,9 @@ func (r *physicalReader) Read(ctx context.Context, buffer []byte) (int, error) {
 	if e := ctx.Err(); e != nil {
 		return 0, e
 	}
-	return syscall.Read(int(r.file.Fd()), buffer)
+	n, err := syscall.Read(int(r.file.Fd()), buffer)
+	runtime.KeepAlive(r.file)
+	return n, err
 }
 func (r *physicalReader) Close() error { return r.file.Close() }
 
@@ -295,6 +297,7 @@ func (r *physicalReader) Status(ctx context.Context) (Status, error) {
 	var value mtget
 	request := uintptr(2<<30) | uintptr(unsafe.Sizeof(value))<<16 | uintptr('m')<<8 | 2
 	_, _, errno := unix.Syscall(unix.SYS_IOCTL, r.file.Fd(), request, uintptr(unsafe.Pointer(&value)))
+	runtime.KeepAlive(r.file)
 	if errno != 0 {
 		return Status{}, errno
 	}

@@ -1,0 +1,18 @@
+# Runtime advisory assessment
+
+Scope is the default simulator Compose deployment on Linux amd64, using the package versions and SBOMs recorded in the deployment runbook. Grype records package or CPE matches. This assessment documents which application operations might reach those packages. It does not waive any finding. Repeat the inventory when the image, command allowlist, nginx configuration, deployment mode or advisory database changes.
+
+A network-isolated container ran `ldd` on the four shipped utilities. GNU tar links glibc, libacl, libselinux and libpcre2. mbuffer links glibc and libm. mt-st and lsscsi link glibc. The Go executable is built with CGO disabled. The default nginx configuration listens for HTTP and proxies to a fixed backend. TLS termination for external access belongs at the operator's reverse proxy.
+
+| Affected package and Grype IDs | Local assessment and release follow-up |
+|---|---|
+| glibc · CVE-2026-5450, 5928, 19499, 5435, 84243 | All four utilities use glibc. Fixed arguments and a restricted child environment limit the input surface. Actual reachability of the affected scanf, wide-character, monetary formatting, resolver and translation functions has not been proven. Retain these findings and re-evaluate distribution fixes, including Trixie's fix for 5450. |
+| libacl · CVE-2026-54369, 54370 | GNU tar links this library. Backup and extraction use fixed options and do not request ACL preservation. Source trees are read-only and restore runs without privileges in a private directory. Function-level reachability remains unverified. |
+| OpenSSL · CVE-2026-107493, 107494, 107496, 121482, 84786, 124709 | Scanner matches vary by image. The backend's archive utilities do not directly link OpenSSL. SMTP uses Go TLS. Default nginx has no QUIC, DANE, CMS verification, client-certificate or TLS listener configured. Cert handling and operator changes require review before extending this assessment to another configuration. |
+| PAM, ncurses, gzip, Perl · CVE-2025-6020, CVE-2025-69720, CVE-2026-41992, 82560, 9538 | TapePilot performs authentication itself and consumes plain uncompressed GNU TAR. Its utility allowlist has no login/PAM, infocmp, gzip, Perl POD or Perl Archive::Tar operation. No application invocation identified. |
+| util-linux · CVE-2026-53613, 53615, 78410 | The application neither mounts filesystems nor runs partition, filesystem or disk identification tools from this package. Container capabilities are dropped. No application invocation identified. |
+| libstdc++, zlib and libtasn1 · CVE-2026-102010, 95619, 85091 and CVE-2025-13151 | These packages appear in the backend SBOM. None appears in the four utility linkage lists. The Go service has no system C++/ASN.1 linkage or gzip writer subprocess. Continue checking transitive and optional loading when updating the image. |
+
+Retain the original scanner JSON alongside the exact image inspection and SBOM. The source packages can introduce multiple binary-package matches per advisory. This table tracks the reported IDs and avoids equating the number of matches with exposure. The release gate remains open for maintained package updates, independently reviewed reachability dispositions or a verified alternative runtime. [Image build, scans and candidate comparison](deployment.md)
+
+The 2026-11-25 scan rebuilt the two Compose images and regenerated both SBOMs. Grype reported 2 Critical / 58 High backend matches and 0 Critical / 10 High web matches. Both checks exited 2; neither report listed a fixed version for those severities. Repeat the scans against the exact image digests before distribution.

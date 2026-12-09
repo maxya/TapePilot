@@ -1,0 +1,7 @@
+# Read-only import and restore boundaries
+
+A simulator legacy source is an administrator-configured directory containing numbered, ordinary TAR files. An operator selects the source ID and explicitly confirms the read profile. The catalog gives it a local identity and records the observed archive digest. A subsequent restore must confirm that binding and match the entire file against its observed digest. A matching digest gives evidence of unchanged bytes since import. It supplies no independent evidence about the original backup. The application never writes to this mounted source.
+
+A managed rebuild begins with a fresh read of the on-media label. Verified complete pairs become available independently of a later damaged tail. The original immutable UUID and raw header digest bind the identity. Import preserves existing seal and quarantine state. Fresh catalog entries require separate local enrollment before a future write.
+
+Restore has a separate disk budget and trust boundary. Preview uses catalog IDs and a fresh destination name under a configured restore root. Execution revalidates the entire TAR and link graph in private staging, then extracts as a non-root user. Publication uses a no-replace rename on the destination filesystem after output checks. The default free-space reserve is 10 GiB. The optional host-only spool_reserve_bytes setting supports smaller dedicated simulator filesystems.

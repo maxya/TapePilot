@@ -18,8 +18,17 @@ import (
 // installation to the browser acceptance harness through normal local APIs.
 func TestCreateBrowserFixture(t *testing.T) {
 	dir := os.Getenv("TAPEPILOT_BROWSER_FIXTURE_DIR")
+	origin := os.Getenv("TAPEPILOT_BROWSER_ORIGIN")
 	if dir == "" {
-		return
+		resolved, e := filepath.EvalSymlinks(t.TempDir())
+		if e != nil {
+			t.Fatal(e)
+		}
+		dir = filepath.Join(resolved, "fixture")
+		if e = os.Mkdir(dir, 0700); e != nil {
+			t.Fatal(e)
+		}
+		origin = "http://127.0.0.1:8787"
 	}
 	resolved, e := filepath.EvalSymlinks(dir)
 	if e != nil || resolved != dir || !filepath.IsAbs(dir) {
@@ -33,7 +42,6 @@ func TestCreateBrowserFixture(t *testing.T) {
 	if e != nil || len(rows) != 0 {
 		t.Fatal("fixture directory must be empty")
 	}
-	origin := os.Getenv("TAPEPILOT_BROWSER_ORIGIN")
 	if !config.ValidOrigin(origin) {
 		t.Fatal("invalid test origin")
 	}

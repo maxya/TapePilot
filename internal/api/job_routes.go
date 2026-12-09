@@ -17,11 +17,12 @@ import (
 )
 
 func (c *console) jobRoutes(m *http.ServeMux) {
-	route(m, "GET /api/v1/jobs", 200, func(_ http.ResponseWriter, r *http.Request) (any, error) {
-		return c.r.Store.FilterJobs(r.Context(), domain.State(r.URL.Query().Get("state")), 100)
-	})
+	route(m, "GET /api/v1/jobs", 200, c.jobHistory)
 	route(m, "GET /api/v1/jobs/{id}", 200, func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		return c.r.Store.GetJob(r.Context(), r.PathValue("id"))
+	})
+	route(m, "GET /api/v1/jobs/{id}/snapshot", 200, func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		return c.snapshot(r.Context(), r.PathValue("id"))
 	})
 	route(m, "GET /api/v1/jobs/{id}/events", 200, func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		after, e := pageNumber(r.URL.Query().Get("after"), 0, math.MaxInt64)
@@ -64,6 +65,7 @@ func (c *console) control(w http.ResponseWriter, r *http.Request) (any, error) {
 	return c.r.Store.GetJob(r.Context(), id)
 }
 func (c *console) plan(w http.ResponseWriter, r *http.Request) (any, error) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Minute))
 	select {
 	case c.expensive <- struct{}{}:
 		defer func() { <-c.expensive }()
@@ -93,6 +95,9 @@ func (c *console) plan(w http.ResponseWriter, r *http.Request) (any, error) {
 		}
 		digest, err := plan.Digest()
 		if err = errors.Join(err, plan.Close()); err != nil {
+			return nil, err
+		}
+		if err = c.checkBackupCapacity(ctx, profile.TargetVolumeID, plan.EstimatedBytes); err != nil {
 			return nil, err
 		}
 		p.Kind = "BACKUP"
@@ -198,23 +203,11 @@ func (c *console) stream(w http.ResponseWriter, r *http.Request) {
 		if e = controller.SetWriteDeadline(time.Now().Add(4 * time.Second)); e != nil && !errors.Is(e, http.ErrNotSupported) {
 			return
 		}
-		j, e := c.r.Store.GetJob(ctx, id)
+		snap, e := c.snapshot(ctx, id)
 		if e != nil {
 			return
 		}
-		snap := map[string]any{"job": j, "progress": nil}
-		if p, e := c.r.Store.Progress(ctx, id); e == nil {
-			snap["progress"] = p
-		} else if !errors.Is(e, store.ErrNotFound) {
-			return
-		}
-		if j.Kind == domain.Restore && j.State == domain.Succeeded {
-			p, e := c.r.Store.RestorePublication(ctx, id)
-			if e != nil {
-				return
-			}
-			snap["publication"] = p
-		}
+		j := snap.Job
 		events, e := c.r.Store.Events(ctx, id, after, 100)
 		if e != nil {
 			return

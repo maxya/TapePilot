@@ -1,18 +1,16 @@
 package linux
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 
-	"golang.org/x/sys/unix"
+	"github.com/maxya/TapePilot/internal/hostfile"
 )
 
 const TapeAlertLayout = "ssc-tapealert-2e-sp0-v1"
@@ -181,44 +179,9 @@ func ReadCapturedTapeAlerts(path string, profile TapeAlertCaptureProfile) (TapeA
 	if e != nil {
 		return report, e
 	}
-	for _, system := range []string{"/dev", "/sys", "/proc"} {
-		if absolute == system || strings.HasPrefix(absolute, system+"/") {
-			return report, ErrTapeAlertCapture
-		}
-	}
-	resolved, e := filepath.EvalSymlinks(absolute)
+	raw, e := hostfile.Read(absolute, 0, MaxTapeAlertCaptureBytes)
 	if e != nil {
-		return report, e
+		return report, errors.Join(ErrTapeAlertCapture, e)
 	}
-	if resolved != absolute {
-		return report, ErrTapeAlertCapture
-	}
-	for _, system := range []string{"/dev", "/sys", "/proc"} {
-		if absolute == system || strings.HasPrefix(absolute, system+"/") {
-			return report, ErrTapeAlertCapture
-		}
-	}
-	fd, e := unix.Open(absolute, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if e != nil {
-		return report, e
-	}
-	pinned := os.NewFile(uintptr(fd), "offline-tapealert-capture")
-	defer pinned.Close()
-	info, e := pinned.Stat()
-	if e != nil {
-		return report, e
-	}
-	if !info.Mode().IsRegular() || info.Size() < 4 || info.Size() > MaxTapeAlertCaptureBytes {
-		return report, ErrTapeAlertCapture
-	}
-	file, e := os.Open(fmt.Sprintf("/proc/self/fd/%d", fd))
-	if e != nil {
-		return report, e
-	}
-	decoded, decodeErr := InterpretCapturedTapeAlerts(file, profile)
-	closeErr := file.Close()
-	if e = errors.Join(decodeErr, closeErr); e != nil {
-		return report, e
-	}
-	return decoded, nil
+	return InterpretCapturedTapeAlerts(bytes.NewReader(raw), profile)
 }

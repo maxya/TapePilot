@@ -1,0 +1,29 @@
+# Start through scripts/compose-lan.py, which validates the exact host address
+# and read-only credential files before invoking Compose.
+services:
+  backend:
+    command: ["-container", "-config", "/etc/tapepilot/config.yaml", "-lan-config", "/etc/tapepilot/lan-api.json", "serve"]
+    networks: [private, api]
+    ports:
+      - "${TAPEPILOT_LAN_BIND_IP:?use scripts/compose-lan.py with an explicit host IPv4}:${TAPEPILOT_LAN_PORT:-9443}:9443"
+    volumes:
+      - type: bind
+        source: "${TAPEPILOT_LAN_CONFIG:?set the absolute LAN configuration path}"
+        target: /etc/tapepilot/lan-api.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${TAPEPILOT_LAN_CERT:?set the absolute server certificate path}"
+        target: /etc/tapepilot/lan/server.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${TAPEPILOT_LAN_KEY:?set the absolute server key path}"
+        target: /etc/tapepilot/lan/server.key
+        read_only: true
+        bind:
+          create_host_path: false
+networks:
+  api: {}

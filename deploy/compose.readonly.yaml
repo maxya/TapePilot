@@ -8,4 +8,4 @@ services:
       - "${TAPEPILOT_TAPE_GID:?set the selected tape group numeric GID}"
     volumes:
       - "${TAPEPILOT_LOCK_DIR:?set the shared host lease directory}:/run/tapepilot-locks:rw"
-      - "${TAPEPILOT_SOURCE_DIR:?set the administrator-owned source root}:/sources/nas:ro"
+      - "${TAPEPILOT_SOURCE_DIR:?set the administrator-owned source root}:/srv/tapepilot/sources/nas:ro"

@@ -29,23 +29,61 @@
   let live = $state("Connecting to live updates");
   let busy = $state(false);
   let lastState = "";
+  const jobId = $derived(job.id);
   $effect(() => {
-    const id = job.id;
-    current = job;
+    const id = jobId;
+    const initial = untrack(() => job);
+    current = initial;
     events = [];
     progress = null;
     publication = null;
-    lastState = job.state;
+    lastState = initial.state;
+    let lastEventID = 0;
     const source = new EventSource(
       "/api/v1/jobs/" + encodeURIComponent(id) + "/stream",
     );
     let active = true;
+    function appendEvents(incoming: JobEvent[]) {
+      if (!active || !incoming.length) return;
+      let next = events;
+      let changed = false;
+      for (const value of incoming) {
+        if (value.id > lastEventID) lastEventID = value.id;
+        if (value.job_id === id && !next.some((item) => item.id === value.id)) {
+          if (!changed) next = [...next];
+          next.push(value);
+          changed = true;
+        }
+      }
+      if (changed) events = next.slice(-200);
+    }
     function update(next: Job) {
-      if (!active) return;
+      if (!active || next.state_version < current.state_version) return false;
       current = next;
       if (next.state !== lastState) {
         lastState = next.state;
         void onrefresh().catch(onerror);
+      }
+      return true;
+    }
+    function updateProgress(next: Progress | null) {
+      // Go emits UTC RFC3339 timestamps with optional fractional seconds.
+      const stamp = (value: string) =>
+        value.slice(0, 19) + value.slice(20, -1).padEnd(9, "0");
+      if (
+        next &&
+        (!progress || stamp(next.sampled_at) >= stamp(progress.sampled_at))
+      )
+        progress = next;
+    }
+    async function pollEvents() {
+      try {
+        const list = await api.get<JobEvent[]>(
+          "/jobs/" + encodeURIComponent(id) + "/events?after=" + lastEventID,
+        );
+        appendEvents(list);
+      } catch (error) {
+        if (active) onerror(error);
       }
     }
     source.addEventListener("snapshot", (event) => {
@@ -56,8 +94,8 @@
           publication?: Publication;
         };
         if (value.job?.id === id) {
-          update(value.job);
-          progress = value.progress;
+          if (!update(value.job)) return;
+          updateProgress(value.progress);
           publication = value.publication || null;
           if (terminal(value.job.state)) {
             source.close();
@@ -71,12 +109,7 @@
     source.addEventListener("log", (event) => {
       try {
         const value = JSON.parse((event as MessageEvent).data) as JobEvent;
-        if (
-          value.job_id === id &&
-          !events.some((item) => item.id === value.id)
-        ) {
-          events = [...events, value].slice(-200);
-        }
+        appendEvents([value]);
       } catch {
         live = "Log update could not be read";
       }
@@ -86,14 +119,28 @@
     };
     source.onerror = () => {
       live = "Reconnecting live updates · polling every 5 seconds";
+      void pollEvents();
     };
-    const poll = setInterval(() => {
-      if (!terminal(current.state)) {
-        void api
-          .get<Job>("/jobs/" + encodeURIComponent(id))
-          .then(update)
-          .catch(onerror);
+    async function pollSnapshot() {
+      try {
+        const value = await api.get<{
+          job: Job;
+          progress: Progress | null;
+          publication?: Publication;
+        }>("/jobs/" + encodeURIComponent(id) + "/snapshot");
+        if (!active) return;
+        if (update(value.job)) {
+          updateProgress(value.progress);
+          publication = value.publication || null;
+        }
+        await pollEvents();
+      } catch (error) {
+        if (active) onerror(error);
       }
+    }
+    void pollSnapshot();
+    const poll = setInterval(() => {
+      if (!terminal(current.state) || events.length === 0) void pollSnapshot();
     }, 5000);
     return () => {
       active = false;

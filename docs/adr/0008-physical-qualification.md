@@ -1,0 +1,7 @@
+# 0008 · Physical qualification and release authority
+
+No HP Ultrium 5 drive, host, cartridge or driver configuration has an approved write profile. The released profile list is empty. The physical writer implementation can exercise exact-record, close and error semantics with a synthetic provider. A public constructor refuses production use. Shipping a provider for a real profile requires independent review of that profile's fresh identity, lease, driver state, media generation, position proofs and quarantine persistence. The read-only operator path has its own configuration and authority.
+
+The offline qualification checker reads one bounded regular JSON document. Its report separates completeness of reported evidence, hardware qualification and write approval. Even a complete signed-off-looking data set only qualifies for operator review. The checker cannot authenticate witnesses or prove a physical operation from a supplied digest. Keep original evidence and have a second operator reproduce independent recovery. Changes to firmware, host, driver settings or media policy require corresponding profile and qualification review.
+
+Neither scheduling, HTTP input, enrollment nor a passing simulator or offline qualification report can enable this release's physical writer. Operator acceptance of a particular profile, sacrificial initialization and per-volume enrollment are separately required. The v1 physical record layout remains provisional until HW-04 and HW-05 establish the exact record and filemark behavior.

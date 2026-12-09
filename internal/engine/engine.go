@@ -315,12 +315,8 @@ func (e *Engine) backup(ctx context.Context, j store.Job, v store.Volume, l *sim
 	if status.WriteProtected || status.Uncertain {
 		return ErrPolicy
 	}
-	budget := status.CapacityBytes/10*9 + status.CapacityBytes%10*9/10
-	remaining := budget - status.UsedBytes
-	// Reserve the complete permitted metadata bound for the commit. Actual EOM
-	// still remains a failure even when the conservative estimate fits.
-	if remaining < 1048576 || plan.EstimatedBytes > remaining-1048576 {
-		return ErrCapacity
+	if err = CheckCapacityBudget(status.CapacityBytes, status.UsedBytes, plan.EstimatedBytes); err != nil {
+		return err
 	}
 	previous := scan.LastCommit.SHA256
 	selection := options.Selection

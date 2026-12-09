@@ -1,0 +1,7 @@
+{
+  "listen_address": "0.0.0.0:9443",
+  "allowed_client_ip": "192.168.1.50",
+  "token_sha256": "REPLACE_WITH_SHA256_OF_43_CHARACTER_TOKEN",
+  "tls_cert_file": "/etc/tapepilot/lan/server.crt",
+  "tls_key_file": "/etc/tapepilot/lan/server.key"
+}

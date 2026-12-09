@@ -1,10 +1,15 @@
 openapi: 3.1.0
 info:
-  title: TapePilot simulator API
+  title: TapePilot administrative API
+  description: Browser requests use the console session and CSRF checks. The optional direct HTTPS machine listener requires the configured TCP peer IP and bearer credential on every request. Poll events for machine job progress.
   version: 0.1.0-development
 paths:
   /api/v1/health:
     get:
+      description: Anonymous on the browser listener. The LAN listener requires the configured client IP and bearer credential.
+      security:
+      - {}
+      - lanBearer: []
       operationId: health
       responses:
         '200':
@@ -22,6 +27,58 @@ paths:
                     const: ok
                   mode:
                     const: simulator
+  /api/v1/physical/last-observation:
+    get:
+      operationId: getLastPhysicalObservation
+      summary: Read the last diagnostic explicitly published by the host operator
+      description: Available on the machine listener only. Historical evidence persists until withdrawn or replaced. Reading this resource performs no device access.
+      security:
+      - lanBearer: []
+      responses:
+        '200':
+          description: Historical local observation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [observed_at, source, report]
+                properties:
+                  observed_at: {type: string, format: date-time}
+                  source: {const: locally_published_physical_doctor}
+                  report:
+                    type: object
+                    required: [identity, status, profile_fingerprint, mt_st_version, physical_writes_enabled]
+                    properties:
+                      identity:
+                        type: object
+                        properties:
+                          stable_id: {type: string}
+                          vendor: {type: string}
+                          model: {type: string}
+                          firmware: {type: string}
+                          kernel_release: {type: string}
+                          hctl: {type: string}
+                          major: {type: integer}
+                          minor: {type: integer}
+                          node_inode: {type: integer}
+                      status:
+                        type: object
+                        properties:
+                          online: {const: true}
+                          write_protected: {const: true}
+                          bot: {type: boolean}
+                          eof: {type: boolean}
+                          eod: {type: boolean}
+                          block_bytes: {type: integer}
+                          file_number: {type: integer}
+                          block_number: {type: integer}
+                      profile_fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+                      mt_st_version: {type: string}
+                      physical_writes_enabled: {const: false}
+        '404':
+          description: No observation is published
+        default:
+          description: Authentication, authorization or observation read failed
   /api/v1/auth/session:
     get:
       summary: Get current or anonymous CSRF session
@@ -94,29 +151,86 @@ paths:
               $ref: '#/components/schemas/Simple'
   /api/v1/system/doctor:
     get:
-      summary: Read simulator configuration summary
+      summary: Read host utility and storage diagnostics report
       operationId: getSystemDoctor
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
-          description: Read simulator configuration summary
+          description: Host utility and storage diagnostics report
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Info'
+                $ref: '#/components/schemas/DoctorReport'
         default:
           description: Request refused or operation failed
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/OperationalError'
+  /api/v1/system/email/test:
+    post:
+      operationId: postSystemEmailTest
+      summary: Send one test email through the host-configured relay and recipient
+      description: Requires configured SMTP and is limited to one request per minute across both interfaces. Accepted means the relay acknowledged DATA. Secrets and recipient overrides cannot be supplied.
+      security:
+      - session: []
+        csrf: []
+      - lanBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        '200':
+          description: Relay accepted the test message
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted]
+                properties:
+                  accepted: {const: true}
+        '409':
+          description: SMTP is disabled or a test was requested in the preceding minute
+        default:
+          description: Request refused or relay failed
+  /api/v1/dashboard:
+    get:
+      operationId: getDashboard
+      summary: Read current queue, progress and the latest locally completed backup with current verified integrity
+      security:
+      - session: []
+      - lanBearer: []
+      responses:
+        '200':
+          description: Catalog summary with optional active job and most recent verified backup
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [last_verified_backup, queued_jobs, unread_notifications, progress]
+                properties:
+                  last_verified_backup:
+                    anyOf:
+                    - {$ref: '#/components/schemas/Archive'}
+                    - {type: 'null'}
+                  active_job_id: {type: string, format: uuid}
+                  queued_jobs: {type: integer}
+                  unread_notifications: {type: integer}
+                  progress:
+                    $ref: '#/components/schemas/JobSnapshot/properties/progress'
   /api/v1/system/info:
     get:
       summary: Read simulator configuration summary
       operationId: getSystemInfo
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: Read simulator configuration summary
@@ -136,6 +250,7 @@ paths:
       operationId: getDrives
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: List drives
@@ -157,6 +272,7 @@ paths:
       operationId: getDrivesId
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: Read Drive
@@ -180,11 +296,20 @@ paths:
     get:
       summary: List volumes
       operationId: getVolumes
+      parameters:
+      - {name: q, in: query, description: Literal substring of UUID or inventory metadata, schema: {type: string, maxLength: 256}}
+      - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 500}}
+      - {name: cursor, in: query, schema: {type: string}}
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: List volumes
+          headers:
+            X-Next-Cursor:
+              description: Cursor for the following page when the current page is full
+              schema: {type: string}
           content:
             application/json:
               schema:
@@ -203,6 +328,7 @@ paths:
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
         '201':
           description: Create unclassified local inventory record
@@ -228,6 +354,7 @@ paths:
       operationId: getVolumesId
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: Read Volume
@@ -253,6 +380,7 @@ paths:
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
         '200':
           description: Update local inventory label and location
@@ -284,6 +412,7 @@ paths:
       operationId: getArchives
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: List archives
@@ -318,6 +447,7 @@ paths:
       operationId: getArchivesId
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: Read Archive
@@ -343,6 +473,7 @@ paths:
       operationId: getBackupProfiles
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: List backup-profiles
@@ -364,6 +495,7 @@ paths:
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
         '201':
           description: Create Profile
@@ -389,6 +521,7 @@ paths:
       operationId: getBackupProfilesId
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: Read Profile
@@ -414,6 +547,7 @@ paths:
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
         '200':
           description: Update by expected revision
@@ -445,6 +579,7 @@ paths:
       operationId: getSchedules
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: List schedules
@@ -466,6 +601,7 @@ paths:
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
         '201':
           description: Create Schedule
@@ -491,6 +627,7 @@ paths:
       operationId: getSchedulesId
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: Read Schedule
@@ -516,6 +653,7 @@ paths:
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
         '200':
           description: Update by expected revision
@@ -545,11 +683,29 @@ paths:
     get:
       summary: List jobs
       operationId: getJobs
+      description: Newest first with a stable timestamp and ID cursor. State filtering applies to all retained history. Use X-Next-Cursor to request the next page. A final full page may be followed by an empty page.
+      parameters:
+      - name: state
+        in: query
+        schema:
+          type: string
+          enum: [QUEUED, PREFLIGHT, WAITING_MEDIA, RUNNING, VERIFYING, SUCCEEDED, FAILED, CANCEL_REQUESTED, CANCELLED, RECOVERY_REQUIRED]
+      - name: limit
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 500, default: 100}
+      - name: cursor
+        in: query
+        schema: {type: string, maxLength: 8192}
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: List jobs
+          headers:
+            X-Next-Cursor:
+              description: Opaque cursor for an older page with the same filter
+              schema: {type: string}
           content:
             application/json:
               schema:
@@ -562,17 +718,13 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OperationalError'
-      parameters:
-      - name: state
-        in: query
-        schema:
-          type: string
   /api/v1/jobs/{id}:
     get:
       summary: Read Job
       operationId: getJobsId
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: Read Job
@@ -598,6 +750,7 @@ paths:
       operationId: getSources
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: List configured source IDs
@@ -619,6 +772,7 @@ paths:
       operationId: getSourcesIdChildren
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: Browse source children
@@ -651,6 +805,7 @@ paths:
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
         '202':
           description: Queue rewind
@@ -689,6 +844,7 @@ paths:
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
         '202':
           description: Queue unload
@@ -727,6 +883,7 @@ paths:
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
         '202':
           description: Queue inspect
@@ -765,6 +922,7 @@ paths:
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
         '200':
           description: Select synthetic cartridge
@@ -797,6 +955,7 @@ paths:
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
         '202':
           description: Request import
@@ -835,6 +994,7 @@ paths:
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
         '202':
           description: Request verify
@@ -868,18 +1028,24 @@ paths:
           format: uuid
   /api/v1/volumes/{id}/seal:
     post:
-      summary: Request seal
+      summary: Seal volume
       operationId: postVolumesIdSeal
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
-        '202':
-          description: Request seal
+        '200':
+          description: Volume sealed
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Simple'
+                type: object
+                properties:
+                  state:
+                    type: string
+                    enum: [SEALED]
+                required: [state]
         default:
           description: Request refused or operation failed
           content:
@@ -905,6 +1071,7 @@ paths:
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
         '202':
           description: Queue explicit read-only catalog import
@@ -937,6 +1104,7 @@ paths:
       operationId: getArchivesIdMembers
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: Browse catalog members
@@ -976,6 +1144,7 @@ paths:
       operationId: getCatalogSearch
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: Search offline catalog
@@ -1043,6 +1212,7 @@ paths:
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
         '201':
           description: Preview validated operation
@@ -1075,6 +1245,7 @@ paths:
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
         '202':
           description: Queue immutable plan
@@ -1113,6 +1284,7 @@ paths:
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
         '201':
           description: Preview validated operation
@@ -1139,6 +1311,7 @@ paths:
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
         '202':
           description: Queue immutable plan
@@ -1171,6 +1344,7 @@ paths:
       operationId: getPlansId
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: Read unexpired preview
@@ -1190,12 +1364,34 @@ paths:
         required: true
         schema:
           type: string
+  /api/v1/jobs/{id}/snapshot:
+    get:
+      operationId: getJobSnapshot
+      summary: Poll persisted job progress and successful restore publication
+      security:
+      - session: []
+      - lanBearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Same snapshot carried by the browser event stream
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobSnapshot'
+        default:
+          description: Request refused or job not found
   /api/v1/jobs/{id}/events:
     get:
       summary: Read durable job events
       operationId: getJobsIdEvents
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: Read durable job events
@@ -1253,6 +1449,7 @@ paths:
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
         '200':
           description: Request cancel
@@ -1285,6 +1482,7 @@ paths:
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
         '200':
           description: Request recheck-media
@@ -1316,6 +1514,7 @@ paths:
       operationId: getNotifications
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: Read inbox
@@ -1347,6 +1546,7 @@ paths:
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
         '200':
           description: Mark notification read
@@ -1378,6 +1578,7 @@ paths:
       operationId: getAudit
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: Read audit events
@@ -1408,6 +1609,7 @@ paths:
       operationId: getVolumesIdRecoveryDescriptor
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: Download portable recovery descriptor
@@ -1434,6 +1636,7 @@ paths:
       security:
       - session: []
         csrf: []
+      - lanBearer: []
       responses:
         '201':
           description: Create expiring private export
@@ -1459,6 +1662,7 @@ paths:
       operationId: getExportsId
       security:
       - session: []
+      - lanBearer: []
       responses:
         '200':
           description: Download unexpired export
@@ -1571,6 +1775,10 @@ components:
           type: string
         status:
           type: string
+        profile: {type: string}
+        generation: {type: string}
+        observed_at: {type: string, format: date-time}
+        write_authorization: {type: string, enum: [job_permit_required, blocked]}
         cartridge_id:
           type: string
         capacity_bytes:
@@ -1643,9 +1851,54 @@ components:
       - name
       - source_id
       - target_volume_id
+    JobSnapshot:
+      type: object
+      required: [job, progress]
+      properties:
+        job:
+          $ref: '#/components/schemas/Job'
+        progress:
+          type: [object, 'null']
+          properties:
+            job_id: {type: string, format: uuid}
+            phase: {type: string}
+            accepted_bytes: {type: integer, minimum: 0}
+            readback_bytes: {type: integer, minimum: 0}
+            phase_total_bytes: {type: [integer, 'null']}
+            sampled_at: {type: string, format: date-time}
+            started_at: {type: string, format: date-time}
+            elapsed_seconds: {type: number, minimum: 0}
+            speed_mib_per_second: {type: number, minimum: 0}
+            estimated_percent: {type: [number, 'null']}
+            eta_seconds: {type: [number, 'null']}
+        publication:
+          type: object
+          description: Present after a successful restore. Reports the configured root ID and new relative destination.
+          properties:
+            restore_root_id: {type: string}
+            destination_slug: {type: string}
+            completed_at: {type: string, format: date-time}
+            selected_members: {type: [integer, 'null']}
+            expanded_members: {type: [integer, 'null']}
+            integrity_basis: {type: string}
     Schedule:
       type: object
       properties:
+        target_volume_id:
+          type: string
+          readOnly: true
+        next_run_at:
+          type: [string, 'null']
+          format: date-time
+          readOnly: true
+          description: Next future calendar slot using dispatch DST rules. Missed eligible slots are coalesced separately.
+        last_outcome:
+          type: string
+          readOnly: true
+          description: State of the last consumed slot job, ACTION_REQUIRED for a blocked slot, or empty before first dispatch.
+        last_job_id:
+          type: string
+          readOnly: true
         id:
           type: string
         profile_id: &id008
@@ -1667,6 +1920,9 @@ components:
           type: boolean
         revision: &id014
           type: integer
+        created_at:
+          type: string
+          readOnly: true
         updated_at:
           type: string
       required:
@@ -1796,6 +2052,18 @@ components:
     Info:
       type: object
       properties:
+        email:
+          type: object
+          description: Host-configured delivery references. Credentials and secret paths are omitted.
+          required: [enabled]
+          properties:
+            enabled: {type: boolean}
+            host: {type: string}
+            port: {type: integer}
+            from: {type: string}
+            to: {type: string}
+            authenticated: {type: boolean}
+            transport: {const: verified_tls}
         mode:
           type: string
         physical_writes_enabled:
@@ -1810,6 +2078,29 @@ components:
           type: array
           items:
             type: string
+    DoctorCheck:
+      type: object
+      properties:
+        id: {type: string}
+        status: {type: string}
+        message: {type: string}
+        version: {type: string}
+        available_bytes: {type: integer}
+        required_bytes: {type: integer}
+        identity: {type: string}
+      required: [id, status, message]
+    DoctorReport:
+      type: object
+      properties:
+        mode: {type: string}
+        checked_at: {type: string}
+        ready: {type: boolean}
+        physical_read_configured: {type: boolean}
+        checks:
+          type: array
+          items:
+            $ref: '#/components/schemas/DoctorCheck'
+      required: [mode, checked_at, ready, physical_read_configured, checks]
     Import:
       type: object
       properties:
@@ -1968,6 +2259,10 @@ components:
       - revision
       additionalProperties: false
   securitySchemes:
+    lanBearer:
+      type: http
+      scheme: bearer
+      description: Full administrative machine credential restricted to the exact configured TCP peer on the direct TLS listener.
     session:
       type: apiKey
       in: cookie

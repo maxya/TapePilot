@@ -135,3 +135,35 @@ func Run(ctx context.Context, r *app.Runtime, wake func()) error {
 		}
 	}
 }
+
+// Next returns the first future calendar slot using the same DST rules as
+// dispatch. Pending missed slots are handled separately by Tick.
+func Next(s store.Schedule, now time.Time) (Slot, bool, error) {
+	if err := store.ValidSchedule(s); err != nil {
+		return Slot{}, false, err
+	}
+	if !s.Enabled {
+		return Slot{}, false, nil
+	}
+	location, err := time.LoadLocation(s.Timezone)
+	if err != nil {
+		return Slot{}, false, err
+	}
+	hour, _ := strconv.Atoi(s.LocalTime[:2])
+	minute, _ := strconv.Atoi(s.LocalTime[3:])
+	local := now.In(location)
+	year, month, day := local.Date()
+	date := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+	for ahead := 0; ahead <= 14; ahead++ {
+		candidate := date.AddDate(0, 0, ahead)
+		if s.Cadence == "weekly" && int(candidate.Weekday()) != s.Weekday {
+			continue
+		}
+		due, ok := occurrence(candidate, hour*60+minute, location)
+		key := candidate.Format("2006-01-02") + "T" + s.LocalTime
+		if ok && due.After(now) && key > s.LastSlot {
+			return Slot{key, due}, true, nil
+		}
+	}
+	return Slot{}, false, nil
+}

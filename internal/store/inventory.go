@@ -56,23 +56,5 @@ func (s *Store) FilterJobs(ctx context.Context, state domain.State, limit int) (
 	if state == "" {
 		return s.ListJobs(ctx, limit)
 	}
-	switch state {
-	case domain.Queued, domain.Preflight, domain.WaitingMedia, domain.Running, domain.Verifying, domain.Succeeded, domain.Failed, domain.CancelRequested, domain.Cancelled, domain.RecoveryRequired:
-	default:
-		return nil, ErrOperations
-	}
-	rows, err := s.db.QueryContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE state=? ORDER BY created_at DESC,id DESC LIMIT ?", state, pageLimit(limit))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Job{}
-	for rows.Next() {
-		j, e := scanJob(rows)
-		if e != nil {
-			return nil, e
-		}
-		out = append(out, j)
-	}
-	return out, rows.Err()
+	return s.SearchJobs(ctx, JobQuery{State: state, Limit: limit})
 }

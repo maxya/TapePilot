@@ -4,6 +4,7 @@
     API,
     APIError,
     bytes,
+    escapeControlChars,
     instant,
     label,
     newRunKey,
@@ -28,8 +29,11 @@
     RestoreOptions,
     RestorePlan,
     DoctorReport,
+    AuditEvent,
+    ExportRecord,
   } from "../lib/api";
   import Badge from "../lib/components/Badge.svelte";
+  import DashboardSummary from "../lib/components/DashboardSummary.svelte";
   import JobDetail from "../lib/components/JobDetail.svelte";
   import "../lib/app.css";
 
@@ -59,6 +63,11 @@
   let sources = $state<{ id: string }[]>([]);
   let drives = $state<Drive[]>([]);
   let volumes = $state<Volume[]>([]);
+  let inventoryQuery = $state("");
+  let inventoryFilter = $state("");
+  let inventoryRows = $state<Volume[]>([]);
+  let inventoryCursor = $state("");
+  let inventoryRequest = 0;
   let archives = $state<Archive[]>([]);
   let profiles = $state<Profile[]>([]);
   let jobs = $state<Job[]>([]);
@@ -66,13 +75,20 @@
   let alerts = $state<Notification[]>([]);
   let selectedJob = $state<Job | null>(null);
   let query = $state("");
+  let catalogTape = $state("");
+  let catalogSource = $state("");
+  let catalogJob = $state("");
+  let catalogAfter = $state("");
+  let catalogBefore = $state("");
+  let searchParameters = "";
+  let memberDirectory = $state<string | null>(null);
   let results = $state<Member[]>([]);
   let searched = $state(false);
   let moreResults = $state(false);
   let searchCursor = $state("");
-  let searchedQuery = $state("");
   let archiveCursor = $state("");
   let archiveID = $state("");
+  let archiveRequest = 0;
   let members = $state<Member[]>([]);
   let memberCursor = $state("");
   let moreMembers = $state(false);
@@ -87,6 +103,10 @@
   let restorePreview = $state<RestorePlan | null>(null);
   let restoreRunKey = $state("");
   let backupRunKey = $state("");
+  let editingProfile = $state<Profile | null>(null);
+  let sourceChildren = $state<{ name: string; directory: boolean }[]>([]);
+  let sourceDirectory = $state("");
+  let sourceBrowsed = $state(false);
   let profileName = $state("");
   let profileSource = $state("");
   let profileSelection = $state("");
@@ -106,6 +126,10 @@
   let cartridge = $state("");
   const driveKeys = new Map<string, string>();
   let jobFilter = $state("");
+  let jobHistory = $state<Job[]>([]);
+  let jobCursor = $state("");
+  let loadingJobs = $state(false);
+  let jobHistoryRequest = 0;
   const unread = $derived(alerts.filter((item) => !item.read_at).length);
   const verified = $derived(verifiedArchiveCount(archives));
   const attention = $derived(
@@ -127,16 +151,23 @@
     selectedArchive ? historicalVerification(selectedArchive) : undefined,
   );
   const verificationKeys = new Map<string, string>();
-  $effect(() => {
-    if (!currentRestoreAllowed) {
-      restorePreview = null;
-      restoreRunKey = "";
-    }
-  });
-
-  const filteredJobs = $derived(
-    jobs.filter((item) => !jobFilter || item.state === jobFilter),
+  const activeRestorePreview = $derived(
+    currentRestoreAllowed ? restorePreview : null,
   );
+  let memberRequest = 0;
+  let sealTarget = $state<Volume | null>(null);
+  let auditEvents = $state<AuditEvent[]>([]);
+  let loadingAudit = $state(false);
+  let exportKind = $state<
+    "database" | "catalog" | "descriptor" | "recovery-text"
+  >("database");
+  let exportVolumeID = $state("");
+  let lastExport = $state<ExportRecord | null>(null);
+  let importMode = $state<"managed" | "legacy">("managed");
+  let importExpectedVolume = $state("");
+  let importLegacySource = $state("");
+  let importLegacyLabel = $state("");
+  let importLegacyConfirmed = $state(false);
 
   function showError(value: unknown) {
     error =
@@ -152,6 +183,40 @@
     tab = next;
     error = "";
     notice = "";
+    if (next === "Jobs") void loadJobHistory().catch(showError);
+  }
+  async function loadJobHistory(append = false) {
+    const request = ++jobHistoryRequest;
+    const params = new URLSearchParams({ limit: "100", state: jobFilter });
+    if (append && jobCursor) params.set("cursor", jobCursor);
+    if (!append) {
+      jobHistory = [];
+      jobCursor = "";
+    }
+    loadingJobs = true;
+    try {
+      const page = await api.page<Job>("/jobs?" + params);
+      if (request !== jobHistoryRequest) return;
+      jobHistory = append ? [...jobHistory, ...page.items] : page.items;
+      jobCursor = page.cursor;
+    } finally {
+      if (request === jobHistoryRequest) loadingJobs = false;
+    }
+  }
+  async function loadInventory(append = false) {
+    const request = ++inventoryRequest;
+    const params = new URLSearchParams({ limit: "500", q: inventoryFilter });
+    if (append && inventoryCursor) params.set("cursor", inventoryCursor);
+    const page = await api.page<Volume>("/volumes?" + params);
+    if (request !== inventoryRequest) return;
+    inventoryRows = append ? [...inventoryRows, ...page.items] : page.items;
+    inventoryCursor = page.cursor;
+    if (!inventoryFilter && !append) volumes = page.items;
+    else {
+      const known = new Map(volumes.map((v) => [v.id, v]));
+      for (const row of page.items) known.set(row.id, row);
+      volumes = [...known.values()];
+    }
   }
   async function refresh() {
     refreshing = true;
@@ -166,9 +231,7 @@
         api.get<Drive[]>("/drives").then((value) => {
           drives = value;
         }),
-        api.get<Volume[]>("/volumes").then((value) => {
-          volumes = value;
-        }),
+        loadInventory(),
         api.page<Archive>("/archives?limit=100").then((value) => {
           archives = value.items;
           archiveCursor = value.cursor;
@@ -189,11 +252,13 @@
           alerts = value;
         }),
       ]);
-      if (!profileSource && sources.length) profileSource = sources[0].id;
-      if (!restoreRoot && info?.restore_roots.length)
-        restoreRoot = info.restore_roots[0];
+      const firstSource = sources[0];
+      if (!profileSource && firstSource) profileSource = firstSource.id;
+      const firstRoot = info?.restore_roots[0];
+      if (!restoreRoot && firstRoot) restoreRoot = firstRoot;
       const failed = settled.find((result) => result.status === "rejected");
       if (failed?.status === "rejected") throw failed.reason;
+      if (tab === "Jobs") await loadJobHistory();
     } finally {
       refreshing = false;
     }
@@ -247,19 +312,65 @@
     error = "";
     notice = "";
     try {
-      await api.mutate("/backup-profiles", {
+      const payload = {
         name: profileName,
         source_id: profileSource,
         relative_selection: profileSelection,
         exclusions: profileExclusions.split("\n").filter(Boolean),
         target_volume_id: profileVolume,
-        enabled: true,
-      });
-      profileName = "";
-      profileSelection = "";
-      profileExclusions = "";
+        enabled: editingProfile?.enabled ?? true,
+      };
+      if (editingProfile) {
+        await api.mutate(
+          "/backup-profiles/" + encodeURIComponent(editingProfile.id),
+          { ...payload, revision: editingProfile.revision },
+          undefined,
+          "PATCH",
+        );
+      } else {
+        await api.mutate("/backup-profiles", payload);
+      }
+      resetProfileEditor();
       notice = "Backup profile saved.";
       await refresh();
+    } catch (value) {
+      showError(value);
+    } finally {
+      busy = false;
+    }
+  }
+  function resetProfileEditor() {
+    editingProfile = null;
+    profileName = "";
+    profileSelection = "";
+    profileExclusions = "";
+    sourceChildren = [];
+    sourceDirectory = "";
+    sourceBrowsed = false;
+  }
+  function editProfile(profile: Profile) {
+    resetProfileEditor();
+    editingProfile = profile;
+    profileName = profile.name;
+    profileSource = profile.source_id;
+    profileSelection = profile.relative_selection;
+    profileExclusions = profile.exclusions.join("\n");
+    profileVolume = profile.target_volume_id;
+    backupPreview = null;
+    backupRunKey = "";
+  }
+  async function browseSource(path = "") {
+    busy = true;
+    error = "";
+    try {
+      sourceChildren = await api.get<{ name: string; directory: boolean }[]>(
+        "/sources/" +
+          encodeURIComponent(profileSource) +
+          "/children?path=" +
+          encodeURIComponent(path),
+      );
+      sourceDirectory = path;
+      sourceBrowsed = true;
     } catch (value) {
       showError(value);
     } finally {
@@ -328,14 +439,24 @@
     busy = true;
     error = "";
     try {
-      const text = append ? searchedQuery : query;
-      const params = new URLSearchParams({ q: text, limit: "100" });
+      const params = new URLSearchParams(
+        append ? searchParameters : { q: query, limit: "100" },
+      );
+      if (!append) {
+        if (catalogTape) params.set("volume_label", catalogTape);
+        if (catalogSource) params.set("source_label", catalogSource);
+        if (catalogJob) params.set("job_id", catalogJob);
+        if (catalogAfter)
+          params.set("created_after", new Date(catalogAfter).toISOString());
+        if (catalogBefore)
+          params.set("created_before", new Date(catalogBefore).toISOString());
+        searchParameters = params.toString();
+      }
       if (append && searchCursor) params.set("cursor", searchCursor);
       const value = await api.page<Member>("/catalog/search?" + params);
       results = append ? [...results, ...value.items] : value.items;
       searchCursor = value.cursor;
       moreResults = !!value.cursor;
-      searchedQuery = text;
       searched = true;
     } catch (value) {
       showError(value);
@@ -344,16 +465,39 @@
     }
   }
   async function openArchive(id: string) {
-    archiveID = id;
+    const request = ++archiveRequest;
+    archiveID = "";
     members = [];
     selectedMembers = [];
     allMembers = true;
     restorePreview = null;
     restoreRunKey = "";
     memberCursor = "";
+    memberDirectory = null;
     moreMembers = false;
     tab = "Catalog";
-    await loadMembers();
+    busy = true;
+    error = "";
+    try {
+      const archive = await api.get<Archive>(
+        "/archives/" + encodeURIComponent(id),
+      );
+      const volume = await api.get<Volume>(
+        "/volumes/" + encodeURIComponent(archive.volume_id),
+      );
+      if (request !== archiveRequest) return;
+      archives = [
+        ...archives.filter((item) => item.id !== archive.id),
+        archive,
+      ];
+      volumes = [...volumes.filter((item) => item.id !== volume.id), volume];
+      archiveID = archive.id;
+      await loadMembers();
+    } catch (value) {
+      if (request === archiveRequest) showError(value);
+    } finally {
+      if (request === archiveRequest) busy = false;
+    }
   }
   async function moreArchives() {
     busy = true;
@@ -371,22 +515,36 @@
     }
   }
   async function loadMembers() {
+    const request = ++memberRequest;
+    const currentArchive = archiveID;
     busy = true;
     error = "";
     try {
       const params = new URLSearchParams({ limit: "100" });
+      if (memberDirectory !== null) params.set("parent_path", memberDirectory);
       if (memberCursor) params.set("cursor", memberCursor);
       const value = await api.page<Member>(
-        "/archives/" + encodeURIComponent(archiveID) + "/members?" + params,
+        "/archives/" +
+          encodeURIComponent(currentArchive) +
+          "/members?" +
+          params,
       );
+      if (request !== memberRequest || archiveID !== currentArchive) return;
       members = [...members, ...value.items];
       memberCursor = value.cursor;
       moreMembers = !!value.cursor;
     } catch (value) {
-      showError(value);
+      if (request === memberRequest) showError(value);
     } finally {
-      busy = false;
+      if (request === memberRequest) busy = false;
     }
+  }
+  async function browseDirectory(path: string | null) {
+    memberDirectory = path === "." ? "" : path;
+    members = [];
+    memberCursor = "";
+    moreMembers = false;
+    await loadMembers();
   }
   function selectMember(id: number, checked: boolean) {
     selectedMembers = checked
@@ -417,6 +575,8 @@
       archive.id === fresh.id ? fresh : archive,
     );
     if (!restoreIntegrityUsable(fresh)) {
+      restorePreview = null;
+      restoreRunKey = "";
       error =
         "Restore requires current verified or observed integrity. Run read-only verification and refresh this archive.";
       return false;
@@ -536,6 +696,19 @@
       busy = false;
     }
   }
+  async function testEmail() {
+    busy = true;
+    error = "";
+    try {
+      await api.mutate("/system/email/test", {});
+      notice =
+        "The configured relay accepted the test email. Check its destination inbox.";
+    } catch (value) {
+      showError(value);
+    } finally {
+      busy = false;
+    }
+  }
   async function toggleSchedule(schedule: Schedule) {
     busy = true;
     error = "";
@@ -635,15 +808,13 @@
       checkingDoctor = false;
     }
   }
-  async function seal(volume: Volume) {
-    if (
-      !confirm(
-        "Seal " +
-          volume.label +
-          "? Sealing blocks further backups to this tape.",
-      )
-    )
-      return;
+  function requestSeal(volume: Volume) {
+    sealTarget = volume;
+  }
+  async function confirmSeal() {
+    if (!sealTarget) return;
+    const volume = sealTarget;
+    sealTarget = null;
     busy = true;
     error = "";
     try {
@@ -651,7 +822,7 @@
         "/volumes/" + encodeURIComponent(volume.id) + "/seal",
         {},
       );
-      notice = "Tape sealed.";
+      notice = "Tape sealed permanently in v0.1.";
       await refresh();
     } catch (value) {
       showError(value);
@@ -659,9 +830,69 @@
       busy = false;
     }
   }
+  async function loadAudit() {
+    loadingAudit = true;
+    error = "";
+    try {
+      auditEvents = await api.get<AuditEvent[]>("/audit?limit=50");
+    } catch (value) {
+      showError(value);
+    } finally {
+      loadingAudit = false;
+    }
+  }
+  async function createExport(event: SubmitEvent) {
+    event.preventDefault();
+    busy = true;
+    error = "";
+    notice = "";
+    try {
+      const payload =
+        exportKind === "database"
+          ? { kind: exportKind }
+          : { kind: exportKind, volume_id: exportVolumeID };
+      lastExport = await api.mutate<ExportRecord>("/exports", payload);
+      notice = "Export created and ready to download.";
+    } catch (value) {
+      showError(value);
+    } finally {
+      busy = false;
+    }
+  }
+  async function submitImport(event: SubmitEvent) {
+    event.preventDefault();
+    busy = true;
+    error = "";
+    notice = "";
+    try {
+      const payload =
+        importMode === "managed"
+          ? {
+              mode: "managed",
+              ...(importExpectedVolume
+                ? { expected_volume_id: importExpectedVolume }
+                : {}),
+            }
+          : {
+              mode: "legacy",
+              source_id: importLegacySource,
+              profile: "simulator-plain-tar-v1",
+              label: importLegacyLabel,
+              confirmed: importLegacyConfirmed,
+            };
+      const job = await api.mutate<Job>("/imports", payload, newRunKey());
+      notice = "Read-only import job queued.";
+      await refresh();
+      inspectJob(job);
+    } catch (value) {
+      showError(value);
+    } finally {
+      busy = false;
+    }
+  }
   function inspectJob(job: Job) {
+    navigate("Jobs");
     selectedJob = job;
-    tab = "Jobs";
   }
 </script>
 
@@ -779,7 +1010,7 @@
             ><small>{archives.length} archives loaded</small>
           </div>
           <div>
-            <span>Tapes in catalog</span><strong>{volumes.length}</strong><small
+            <span>Tapes in view</span><strong>{volumes.length}</strong><small
               >Available offline</small
             >
           </div>
@@ -789,6 +1020,7 @@
             ><small>Waiting, failed or uncertain</small>
           </div>
         </div>
+        <DashboardSummary {api} onerror={showError} />
         <div class="split">
           <section class="panel">
             <div class="panel-heading">
@@ -914,6 +1146,22 @@
                   <dd>{drive.cartridge_id || "None reported"}</dd>
                 </div>
                 <div>
+                  <dt>Drive profile</dt>
+                  <dd>{drive.profile || "Unknown"}</dd>
+                </div>
+                <div>
+                  <dt>Last observation</dt>
+                  <dd>{instant(drive.observed_at)}</dd>
+                </div>
+                <div>
+                  <dt>Write authorization</dt>
+                  <dd>
+                    {drive.write_authorization
+                      ? label(drive.write_authorization)
+                      : "Unknown"}
+                  </dd>
+                </div>
+                <div>
                   <dt>Capacity</dt>
                   <dd>{bytes(drive.capacity_bytes)}</dd>
                 </div>
@@ -1037,7 +1285,25 @@
         </section>
         <section class="panel recent">
           <h2>Tape catalog</h2>
-          {#if volumes.length}<div class="table-wrap">
+          <form
+            class="search-form"
+            onsubmit={(event) => {
+              event.preventDefault();
+              inventoryFilter = inventoryQuery;
+              void loadInventory().catch(showError);
+            }}
+          >
+            <label
+              >Search inventory<input
+                type="search"
+                maxlength="256"
+                bind:value={inventoryQuery}
+                placeholder="Label, barcode, location or UUID"
+              /></label
+            >
+            <button type="submit">Find tapes</button>
+          </form>
+          {#if inventoryRows.length}<div class="table-wrap">
               <table>
                 <thead
                   ><tr
@@ -1048,7 +1314,7 @@
                     ></tr
                   ></thead
                 ><tbody
-                  >{#each volumes as volume}<tr
+                  >{#each inventoryRows as volume}<tr
                       ><td
                         ><strong>{volume.label}</strong>
                         <p class="identifier">{volume.id}</p></td
@@ -1060,30 +1326,120 @@
                           {volume.generation || "Unknown generation"}
                         </p></td
                       ><td><Badge value={volume.state} /></td><td
-                        ><button
-                          class="text-button"
-                          onclick={() => editInventory(volume)}
-                          disabled={busy}>Edit metadata</button
-                        >{#if volume.state === "MANAGED"}<button
+                        ><div class="table-actions">
+                          <button
                             class="text-button"
-                            onclick={() => {
-                              void seal(volume);
-                            }}
-                            disabled={busy}>Seal tape</button
-                          >{/if}<a
-                          href={"/api/v1/volumes/" +
-                            encodeURIComponent(volume.id) +
-                            "/recovery-descriptor"}
-                          download>Recovery descriptor</a
-                        ></td
+                            aria-label={"Edit metadata for " + volume.label}
+                            onclick={() => editInventory(volume)}
+                            disabled={busy}>Edit metadata</button
+                          >{#if volume.state === "MANAGED"}<button
+                              class="text-button"
+                              aria-label={"Seal tape " + volume.label}
+                              onclick={() => requestSeal(volume)}
+                              disabled={busy}>Seal tape</button
+                            >{/if}<a
+                            href={"/api/v1/volumes/" +
+                              encodeURIComponent(volume.id) +
+                              "/recovery-descriptor"}
+                            download>Recovery descriptor</a
+                          >
+                        </div></td
                       ></tr
                     >{/each}</tbody
                 >
               </table>
-            </div>{:else}<div class="empty">
+            </div>
+            {#if sealTarget}<dialog
+                open
+                class="panel preview recent"
+                aria-label="Confirm permanent tape seal"
+              >
+                <h3>Permanently seal {sealTarget.label}?</h3>
+                <p>
+                  Sealing blocks all further backups to this tape and
+                  <strong>cannot be undone through the UI in v0.1</strong>.
+                </p>
+                <div class="actions">
+                  <button
+                    type="button"
+                    class="secondary"
+                    onclick={() => {
+                      sealTarget = null;
+                    }}>Cancel</button
+                  ><button
+                    type="button"
+                    disabled={busy}
+                    onclick={() => {
+                      void confirmSeal();
+                    }}>Confirm permanent seal</button
+                  >
+                </div>
+              </dialog>{/if}
+            {#if inventoryCursor}<button
+                class="secondary"
+                onclick={() => {
+                  void loadInventory(true).catch(showError);
+                }}>Load more tapes</button
+              >{/if}
+          {:else if inventoryFilter}<p class="empty">
+              No tapes match this search.
+            </p>{:else}<div class="empty">
               <strong>No tapes registered</strong>Initialize a simulator
               cartridge with the local CLI or import a supported archive.
             </div>{/if}
+        </section>
+        <section class="panel recent" aria-label="Read-only import">
+          <h2>Import catalog read-only</h2>
+          <p class="compact muted">
+            Scan a managed cartridge to rebuild its catalog or import an
+            allowlisted plain TAR legacy source read-only. Never writes to
+            media.
+          </p>
+          <form class="form-grid" onsubmit={submitImport}>
+            <label for="import-mode"
+              >Import mode<select id="import-mode" bind:value={importMode}
+                ><option value="managed">Managed cartridge rebuild</option
+                ><option value="legacy">Legacy plain TAR (read-only)</option
+                ></select
+              ></label
+            >
+            {#if importMode === "managed"}<label for="import-expected-volume"
+                >Expected volume UUID (optional)<input
+                  id="import-expected-volume"
+                  bind:value={importExpectedVolume}
+                  maxlength="36"
+                  placeholder="Leave blank to scan loaded tape"
+                /></label
+              >{:else}<label for="import-legacy-source"
+                >Legacy source<select
+                  id="import-legacy-source"
+                  bind:value={importLegacySource}
+                  required
+                  ><option value="">Choose a legacy source</option
+                  >{#each info?.legacy_roots || [] as root}<option value={root}
+                      >{root}</option
+                    >{/each}</select
+                ></label
+              ><label for="import-legacy-label"
+                >Catalog label<input
+                  id="import-legacy-label"
+                  bind:value={importLegacyLabel}
+                  required
+                  maxlength="256"
+                  placeholder="LEGACY-001"
+                /></label
+              ><label class="checkbox full"
+                ><input
+                  type="checkbox"
+                  bind:checked={importLegacyConfirmed}
+                  required
+                />I confirm this legacy source is plain uncompressed TAR for
+                read-only import.</label
+              >{/if}
+            <div class="actions full">
+              <button type="submit" disabled={busy}>Queue import job</button>
+            </div>
+          </form>
         </section>
       {:else if tab === "Backup profiles"}
         <div class="page-heading">
@@ -1118,6 +1474,12 @@
                     </div>
                     <div class="actions">
                       <button
+                        class="secondary"
+                        disabled={busy}
+                        onclick={() => editProfile(profile)}
+                        >Edit profile</button
+                      >
+                      <button
                         onclick={() => {
                           void previewBackup(profile);
                         }}
@@ -1141,7 +1503,7 @@
               </div>{/if}
           </section>
           <section class="panel">
-            <h2>Create profile</h2>
+            <h2>{editingProfile ? "Edit profile" : "Create profile"}</h2>
             <form onsubmit={saveProfile} class="form-grid">
               <label class="full" for="profile-name"
                 >Profile name<input
@@ -1155,6 +1517,12 @@
                   id="profile-source"
                   aria-label="Source"
                   bind:value={profileSource}
+                  onchange={() => {
+                    sourceChildren = [];
+                    sourceBrowsed = false;
+                    sourceDirectory = "";
+                    profileSelection = "";
+                  }}
                   required
                   ><option value="" disabled>Select a source</option
                   >{#each sources as source}<option value={source.id}
@@ -1168,7 +1536,7 @@
                   bind:value={profileVolume}
                   required
                   ><option value="" disabled>Select a tape</option
-                  >{#each volumes.filter((item) => item.state === "MANAGED") as volume}<option
+                  >{#each volumes.filter((item) => item.state === "MANAGED" || editingProfile?.target_volume_id === item.id) as volume}<option
                       value={volume.id}>{volume.label}</option
                     >{/each}</select
                 ></label
@@ -1181,7 +1549,66 @@
                 /><span class="field-help"
                   >Relative to the configured source root.</span
                 ></label
-              ><label class="full" for="profile-exclusions"
+              >
+              <div class="full">
+                <button
+                  type="button"
+                  class="secondary"
+                  disabled={busy || !profileSource}
+                  onclick={() => {
+                    void browseSource();
+                  }}>Browse source</button
+                >
+                {#if sourceBrowsed}
+                  <p class="identifier">{profileSource}/{sourceDirectory}</p>
+                  <div class="actions">
+                    <button
+                      type="button"
+                      class="secondary"
+                      disabled={busy}
+                      onclick={() => {
+                        profileSelection = sourceDirectory;
+                      }}>Use this directory</button
+                    >
+                    {#if sourceDirectory}<button
+                        type="button"
+                        class="secondary"
+                        disabled={busy}
+                        onclick={() => {
+                          void browseSource(
+                            sourceDirectory.includes("/")
+                              ? sourceDirectory.slice(
+                                  0,
+                                  sourceDirectory.lastIndexOf("/"),
+                                )
+                              : "",
+                          );
+                        }}>Source parent directory</button
+                      >{/if}
+                  </div>
+                  {#if sourceChildren.length}<ul class="row-list">
+                      {#each sourceChildren as child}<li>
+                          {#if child.directory}<button
+                              type="button"
+                              class="text-button"
+                              disabled={busy}
+                              onclick={() => {
+                                void browseSource(
+                                  [sourceDirectory, child.name]
+                                    .filter(Boolean)
+                                    .join("/"),
+                                );
+                              }}>{escapeControlChars(child.name)}</button
+                            >{:else}<span class="filename"
+                              >{escapeControlChars(child.name)}</span
+                            >{/if}
+                        </li>{/each}
+                    </ul>{:else}<p class="muted">
+                      This directory is empty.
+                    </p>{/if}
+                {/if}
+              </div>
+              <label class="full" for="profile-exclusions"
                 >Excluded relative paths<textarea
                   id="profile-exclusions"
                   bind:value={profileExclusions}
@@ -1191,11 +1618,17 @@
               <div class="actions full">
                 <button
                   type="submit"
-                  disabled={busy ||
-                    !sources.length ||
-                    !volumes.some((item) => item.state === "MANAGED")}
-                  >Save profile</button
+                  disabled={busy || !sources.length || !profileVolume}
+                  >{editingProfile
+                    ? "Save profile changes"
+                    : "Save profile"}</button
                 >
+                {#if editingProfile}<button
+                    type="button"
+                    class="secondary"
+                    disabled={busy}
+                    onclick={resetProfileEditor}>Cancel profile edit</button
+                  >{/if}
               </div>
             </form>
           </section>
@@ -1224,6 +1657,14 @@
                 <dd>{bytes(backupPreview.estimated_bytes)}</dd>
               </div>
             </dl>
+            {#if backupPreview.sparse_files}<p
+                class="inline-error"
+                role="status"
+              >
+                {backupPreview.sparse_files.toLocaleString()} sparse
+                {backupPreview.sparse_files === 1 ? "file" : "files"} detected. Sparse
+                files expand to their full logical size in v0.1 archives.
+              </p>{/if}
             <p class="compact muted">
               Live sources are best-effort. Success requires a complete archive,
               checked closes and exact readback.
@@ -1268,6 +1709,46 @@
                 placeholder="Search for a file or directory"
               /></label
             ><button type="submit" disabled={busy}>Search catalog</button>
+            <details class="full">
+              <summary>Filter by tape, source, job or archive date</summary>
+              <div class="form-grid">
+                <label for="catalog-tape"
+                  >Tape label<input
+                    id="catalog-tape"
+                    bind:value={catalogTape}
+                    maxlength="256"
+                  /></label
+                >
+                <label for="catalog-source"
+                  >Archive source label<input
+                    id="catalog-source"
+                    bind:value={catalogSource}
+                    maxlength="256"
+                  /></label
+                >
+                <label for="catalog-job"
+                  >Backup or import job UUID<input
+                    id="catalog-job"
+                    bind:value={catalogJob}
+                    maxlength="36"
+                  /></label
+                >
+                <label for="catalog-after"
+                  >Archive created after<input
+                    id="catalog-after"
+                    type="datetime-local"
+                    bind:value={catalogAfter}
+                  /></label
+                >
+                <label for="catalog-before"
+                  >Archive created before<input
+                    id="catalog-before"
+                    type="datetime-local"
+                    bind:value={catalogBefore}
+                  /></label
+                >
+              </div>
+            </details>
           </form>
           {#if results.length}<div class="table-wrap">
               <table>
@@ -1280,12 +1761,15 @@
                   ></thead
                 ><tbody
                   >{#each results as member (member.id)}<tr
-                      ><td class="filename">{member.path}</td><td
-                        >{member.volume_label || member.volume_id}</td
-                      ><td><Badge value={member.integrity || "UNKNOWN"} /></td
+                      ><td class="filename"
+                        >{escapeControlChars(member.path)}</td
+                      ><td>{member.volume_label || member.volume_id}</td><td
+                        ><Badge value={member.integrity || "UNKNOWN"} /></td
                       ><td
                         ><button
                           class="text-button"
+                          aria-label={"Open archive for " +
+                            escapeControlChars(member.path)}
                           onclick={() => {
                             if (member.archive_id)
                               void openArchive(member.archive_id);
@@ -1316,6 +1800,7 @@
               id="archive"
               aria-label="Archive"
               value={archiveID}
+              disabled={busy}
               onchange={(event) => {
                 if (event.currentTarget.value)
                   void openArchive(event.currentTarget.value);
@@ -1342,12 +1827,24 @@
                 <dd>{selectedVolume?.label || selectedArchive.volume_id}</dd>
               </div>
               <div>
+                <dt>Media status</dt>
+                <dd><Badge value={selectedVolume?.state || "UNKNOWN"} /></dd>
+              </div>
+              <div>
                 <dt>Current integrity</dt>
                 <dd><Badge value={selectedArchive.integrity} /></dd>
               </div>
               <div>
                 <dt>Integrity basis</dt>
                 <dd>{label(selectedArchive.integrity_basis)}</dd>
+              </div>
+              <div>
+                <dt>Restore eligibility</dt>
+                <dd>
+                  {selectedArchive.restore_eligible
+                    ? "Eligible (verified by preview)"
+                    : "Blocked / review required"}
+                </dd>
               </div>
               <div>
                 <dt>Full spool size</dt>
@@ -1395,6 +1892,41 @@
                 }}
               />Restore the full archive</label
             >
+            <nav class="actions" aria-label="Archive directories">
+              <button
+                class="secondary"
+                disabled={busy}
+                onclick={() => {
+                  void browseDirectory(null);
+                }}>All archived paths</button
+              >
+              <button
+                class="secondary"
+                disabled={busy}
+                onclick={() => {
+                  void browseDirectory("");
+                }}>Archive root</button
+              >
+              {#if memberDirectory}<button
+                  class="secondary"
+                  disabled={busy}
+                  onclick={() => {
+                    const path = memberDirectory || "";
+                    void browseDirectory(
+                      path.includes("/")
+                        ? path.slice(0, path.lastIndexOf("/"))
+                        : "",
+                    );
+                  }}>Parent directory</button
+                >{/if}
+            </nav>
+            {#if memberDirectory !== null}<p class="identifier">
+                Directory {memberDirectory || "/"}
+              </p>{/if}
+            {#if !allMembers}<p class="compact">
+                {selectedMembers.length} members selected across loaded directories
+                and pages.
+              </p>{/if}
             {#if members.length}<div class="table-wrap">
                 <table>
                   <thead
@@ -1406,21 +1938,30 @@
                   ><tbody
                     >{#each members as member (member.id)}<tr
                         >{#if !allMembers}<td
-                            ><input
-                              type="checkbox"
-                              aria-label={"Select " + member.path}
-                              checked={selectedMembers.includes(member.id)}
-                              onchange={(event) =>
-                                selectMember(
-                                  member.id,
-                                  event.currentTarget.checked,
-                                )}
-                            /></td
+                            ><label class="check-target"
+                              ><input
+                                type="checkbox"
+                                aria-label={"Select " +
+                                  escapeControlChars(member.path)}
+                                checked={selectedMembers.includes(member.id)}
+                                onchange={(event) =>
+                                  selectMember(
+                                    member.id,
+                                    event.currentTarget.checked,
+                                  )}
+                              /></label
+                            ></td
                           >{/if}<td class="filename"
-                          >{member.path}{#if member.link_target}<span
-                              class="muted"
-                            >
-                              → {member.link_target}</span
+                          >{#if member.type === "5"}<button
+                              class="text-button"
+                              disabled={busy}
+                              onclick={() => {
+                                void browseDirectory(member.path);
+                              }}>{escapeControlChars(member.path)}</button
+                            >{:else}{escapeControlChars(
+                              member.path,
+                            )}{/if}{#if member.link_target}<span class="muted">
+                              → {escapeControlChars(member.link_target)}</span
                             >{/if}</td
                         ><td>{bytes(member.size)}</td><td
                           >{(
@@ -1500,41 +2041,48 @@
             </form>
           {/if}
         </section>
-        {#if restorePreview}<section
+        {#if activeRestorePreview}<section
             class="panel preview recent"
             aria-label="Restore preview"
           >
-            <h2>Review restore</h2>
+            <div class="panel-heading">
+              <h2>Review restore</h2>
+              {#if activeRestorePreview.expires_at}<span class="compact muted"
+                  >Expires {instant(activeRestorePreview.expires_at)}</span
+                >{/if}
+            </div>
             <dl class="detail-grid">
               <div>
                 <dt>Selected members</dt>
-                <dd>{restorePreview.selected_members}</dd>
+                <dd>{activeRestorePreview.selected_members}</dd>
               </div>
               <div>
                 <dt>Added dependencies</dt>
-                <dd>{restorePreview.expanded_members}</dd>
+                <dd>{activeRestorePreview.expanded_members}</dd>
               </div>
               <div>
                 <dt>Logical output bytes</dt>
-                <dd>{bytes(restorePreview.output_bytes)}</dd>
+                <dd>{bytes(activeRestorePreview.output_bytes)}</dd>
               </div>
               <div>
                 <dt>Verified spool required</dt>
-                <dd>{bytes(restorePreview.spool_bytes)}</dd>
+                <dd>{bytes(activeRestorePreview.spool_bytes)}</dd>
               </div>
               <div>
                 <dt>Destination</dt>
                 <dd>
-                  {restorePreview.restore_root_id}/{restorePreview.destination_slug}
+                  {activeRestorePreview.restore_root_id}/{activeRestorePreview.destination_slug}
                 </dd>
               </div>
             </dl>
             <ul class="preview-list">
-              {#each restorePreview.members as member}<li class="filename">
-                  {member.path}
+              {#each activeRestorePreview.members as member}<li
+                  class="filename"
+                >
+                  {escapeControlChars(member.path)}
                 </li>{/each}
             </ul>
-            {#if restorePreview.truncated}<p class="compact muted">
+            {#if activeRestorePreview.truncated}<p class="compact muted">
                 The preview shows the first 200 members. All selected members
                 are included in the count.
               </p>{/if}
@@ -1569,19 +2117,24 @@
           </div>
         </div>
         <div class="split">
-          <section class="panel">
+          <section class="panel" aria-label="Job history">
             <label for="job-filter"
               >State<select
                 id="job-filter"
                 aria-label="State"
                 bind:value={jobFilter}
+                onchange={() => {
+                  void loadJobHistory().catch(showError);
+                }}
                 ><option value="">All states</option
                 >{#each ["QUEUED", "PREFLIGHT", "WAITING_MEDIA", "RUNNING", "VERIFYING", "SUCCEEDED", "FAILED", "CANCEL_REQUESTED", "CANCELLED", "RECOVERY_REQUIRED"] as state}<option
                     value={state}>{label(state)}</option
                   >{/each}</select
               ></label
-            >{#if filteredJobs.length}<ul class="row-list">
-                {#each filteredJobs as job (job.id)}<li>
+            >{#if loadingJobs && !jobHistory.length}<p role="status">
+                Loading jobs…
+              </p>{:else if jobHistory.length}<ul class="row-list">
+                {#each jobHistory as job (job.id)}<li>
                     <div class="row-head">
                       <div>
                         <h3>{label(job.kind)}</h3>
@@ -1600,6 +2153,13 @@
                 <strong>No jobs in this view</strong>Submitted backup and
                 restore work appears here.
               </div>{/if}
+            {#if jobCursor}<button
+                class="secondary"
+                disabled={loadingJobs}
+                onclick={() => {
+                  void loadJobHistory(true).catch(showError);
+                }}>{loadingJobs ? "Loading jobs…" : "Load older jobs"}</button
+              >{/if}
           </section>
           {#if selectedJob}<JobDetail
               job={selectedJob}
@@ -1654,6 +2214,23 @@
                         >{schedule.enabled ? "Enabled" : "Paused"}</span
                       >
                     </div>
+                    <p class="compact">
+                      Target tape <span class="identifier"
+                        >{volumes.find(
+                          (item) => item.id === schedule.target_volume_id,
+                        )?.label || schedule.target_volume_id}</span
+                      >
+                    </p>
+                    <p class="compact">
+                      Next scheduled slot {schedule.next_run_at
+                        ? instant(schedule.next_run_at)
+                        : "Paused"}
+                    </p>
+                    <p class="compact">
+                      Last outcome {schedule.last_outcome
+                        ? label(schedule.last_outcome)
+                        : "No consumed slot"}
+                    </p>
                     <div class="actions">
                       <button
                         class="secondary"
@@ -1781,6 +2358,33 @@
             operator-controlled.
           </p>
         </section>
+        <section class="panel recent" aria-label="Email settings">
+          <h2>Email notifications</h2>
+          {#if info?.email?.enabled}
+            <p>Verified TLS relay {info.email.host}:{info.email.port}</p>
+            <p>From {info.email.from} to {info.email.to}</p>
+            <p class="compact">
+              Authentication {info.email.authenticated
+                ? "configured"
+                : "not required by the configured relay"}. These settings are
+              managed on the host.
+            </p>
+            <button
+              class="secondary"
+              disabled={busy}
+              onclick={() => {
+                void testEmail();
+              }}>Send test email</button
+            >
+            <p class="field-help">
+              Sends one message to the configured recipient. Test requests are
+              limited to one per minute.
+            </p>
+          {:else}<p>
+              Email delivery is disabled. Configure the host SMTP settings to
+              enable notifications.
+            </p>{/if}
+        </section>
         <section class="panel recent" aria-label="Doctor report">
           {#if checkingDoctor}<p class="loading" role="status">
               Checking fixed utility versions and configured filesystems…
@@ -1816,6 +2420,68 @@
               <strong>Diagnostics have not run</strong>Run doctor to inspect
               this installation without tape discovery or motion.
             </div>{/if}
+        </section>
+        <section class="panel recent" aria-label="Catalog and database exports">
+          <h2>Catalog &amp; database exports</h2>
+          <p class="compact muted">
+            Create a private expiring SQLite online backup, per-volume catalog
+            NDJSON, or recovery descriptor.
+          </p>
+          <form class="form-grid" onsubmit={createExport}>
+            <label for="export-kind"
+              >Export type<select id="export-kind" bind:value={exportKind}
+                ><option value="database">Consistent SQLite database</option
+                ><option value="catalog">Volume catalog (NDJSON)</option><option
+                  value="descriptor">Recovery descriptor (JSON)</option
+                ><option value="recovery-text">Recovery guide (text)</option
+                ></select
+              ></label
+            >
+            {#if exportKind !== "database"}<label for="export-volume"
+                >Volume<select
+                  id="export-volume"
+                  bind:value={exportVolumeID}
+                  required
+                  ><option value="">Choose a volume</option
+                  >{#each volumes as volume}<option value={volume.id}
+                      >{volume.label} ({volume.id.slice(0, 8)})</option
+                    >{/each}</select
+                ></label
+              >{/if}
+            <div class="actions full">
+              <button type="submit" disabled={busy}>Create export</button>
+              {#if lastExport}<a
+                  href={"/api/v1/exports/" + encodeURIComponent(lastExport.id)}
+                  download={lastExport.filename}
+                  >Download {lastExport.filename} ({bytes(lastExport.bytes)})</a
+                >{/if}
+            </div>
+          </form>
+        </section>
+        <section class="panel recent" aria-label="Audit log">
+          <div class="panel-heading">
+            <h2>Audit log</h2>
+            <button
+              class="secondary"
+              disabled={loadingAudit}
+              onclick={() => {
+                void loadAudit();
+              }}>{loadingAudit ? "Loading…" : "Load audit events"}</button
+            >
+          </div>
+          {#if auditEvents.length}<ul class="event-list">
+              {#each auditEvents as entry (entry.id)}<li>
+                  <time datetime={entry.timestamp}
+                    >{instant(entry.timestamp)}</time
+                  >
+                  <div>
+                    <strong>{label(entry.action)}</strong> ({entry.actor}) —
+                    {escapeControlChars(entry.details)}
+                  </div>
+                </li>{/each}
+            </ul>{:else}<p class="empty">
+              Load audit events to inspect recorded administrative actions.
+            </p>{/if}
         </section>
       {:else if tab === "Alerts"}
         <div class="page-heading">
@@ -1892,6 +2558,10 @@
     font-weight: 450;
     color: #a9c0ae;
     margin-top: 0.4rem;
+  }
+  .sidebar :focus-visible,
+  .login-page :focus-visible {
+    outline-color: var(--focus-dark);
   }
   .sidebar nav {
     display: grid;
@@ -1970,20 +2640,20 @@
   }
   .topbar {
     height: 76px;
-    border-bottom: 1px solid #dce2d9;
+    border-bottom: 1px solid var(--border);
     display: flex;
     align-items: center;
     justify-content: space-between;
     margin-bottom: 2.5rem;
     font-size: 0.75rem;
-    color: #768173;
+    color: var(--muted);
   }
   .metrics {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
-    border: 1px solid #dce2d9;
+    border: 1px solid var(--border);
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface);
     margin-bottom: 1.5rem;
   }
   .metrics > div {
@@ -1996,7 +2666,7 @@
   .metrics span,
   .metrics small {
     display: block;
-    color: #63736b;
+    color: var(--muted);
     font-size: 0.77rem;
   }
   .metrics strong {
@@ -2019,12 +2689,19 @@
   }
   .search-form {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-end;
     gap: 1rem;
     margin-bottom: 1rem;
   }
-  .search-form label {
-    flex: 1;
+  .search-form > label {
+    flex: 1 1 220px;
+  }
+  .search-form .full {
+    flex: 1 0 100%;
+  }
+  .search-form .form-grid {
+    margin-top: 0.5rem;
   }
   .restore-form {
     margin-top: 1.75rem;
@@ -2119,6 +2796,10 @@
     .brand span {
       display: none;
     }
+    .sidebar :focus-visible,
+    .login-page :focus-visible {
+      outline-color: var(--focus-dark);
+    }
     .sidebar nav {
       display: flex;
       overflow-x: auto;
@@ -2138,8 +2819,8 @@
       margin-top: 0.7rem;
     }
     .logout {
-      padding: 0;
-      min-height: 32px;
+      padding: 0 0.5rem;
+      min-height: 44px;
     }
     .topbar {
       height: 58px;

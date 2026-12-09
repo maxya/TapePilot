@@ -1,10 +1,22 @@
 export type Session = { authenticated: boolean; csrf_token: string };
 export type SystemInfo = {
   mode: string;
+  physical_writes_enabled?: boolean;
+  qualified_profiles?: number;
   restore_roots: string[];
   legacy_roots: string[];
+  email: {
+    enabled: boolean;
+    host?: string;
+    port?: number;
+    from?: string;
+    to?: string;
+    authenticated?: boolean;
+    transport?: string;
+  };
 };
 export type Job = {
+  state_version: number;
   id: string;
   kind: string;
   state: string;
@@ -36,6 +48,7 @@ export type Archive = {
   created_at: string;
   stream_bytes: number;
   sha256: string;
+  commit_sha256?: string;
   integrity: string;
   integrity_basis: string;
   verified_at?: string | null;
@@ -66,9 +79,14 @@ export type Profile = {
   target_volume_id: string;
   enabled: boolean;
   revision: number;
+  created_at?: string;
   updated_at: string;
 };
 export type Schedule = {
+  target_volume_id: string;
+  next_run_at: string | null;
+  last_outcome: string;
+  last_job_id: string;
   operation: "BACKUP" | "VERIFY";
   id: string;
   profile_id: string;
@@ -78,6 +96,7 @@ export type Schedule = {
   weekday: number;
   enabled: boolean;
   revision: number;
+  created_at?: string;
   updated_at: string;
 };
 export type Notification = {
@@ -93,12 +112,14 @@ export type Drive = {
   mode: string;
   status?: string;
   cartridge_id?: string;
+  profile?: string;
+  observed_at?: string;
+  write_authorization?: string;
   generation?: string;
   capacity_bytes?: number;
   used_bytes?: number;
   write_protected?: boolean;
   uncertain?: boolean;
-  lease_busy?: boolean;
 };
 export type BackupPlan = {
   id: string;
@@ -106,7 +127,9 @@ export type BackupPlan = {
   entries: number;
   logical_bytes: number;
   estimated_bytes: number;
+  volume_id?: string;
   expires_at: string;
+  sparse_files?: number;
 };
 export type RestoreOptions = {
   archive_id: string;
@@ -131,8 +154,29 @@ export type RestorePlan = {
   spool_bytes: number;
   members: { id: number; path: string; type: string; size: number }[];
   truncated: boolean;
+  expires_at?: string;
+  metadata_policy?: string;
+  integrity_basis?: string;
+};
+export type AuditEvent = {
+  id: number;
+  actor: string;
+  action: string;
+  details: string;
+  timestamp: string;
+};
+export type ExportRecord = {
+  id: string;
+  kind: string;
+  filename: string;
+  volume_id?: string;
+  bytes: number;
+  sha256: string;
+  expires_at: string;
+  created_at: string;
 };
 export type Progress = {
+  sampled_at: string;
   phase: string;
   accepted_bytes: number;
   readback_bytes: number;
@@ -280,6 +324,33 @@ export function instant(value?: string | null): string {
 }
 export function label(value: string): string {
   return value.toLowerCase().replaceAll("_", " ");
+}
+// Escape C0/C1/DEL control characters and Unicode BiDi overrides without
+// normalizing valid UTF-8 characters.
+export function escapeControlChars(value: string): string {
+  let out = "";
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (ch === "\n") {
+      out += "\\n";
+    } else if (ch === "\r") {
+      out += "\\r";
+    } else if (ch === "\t") {
+      out += "\\t";
+    } else if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069) ||
+      code === 0x200e ||
+      code === 0x200f
+    ) {
+      out += "\\u{" + code.toString(16).toUpperCase().padStart(4, "0") + "}";
+    } else {
+      out += ch;
+    }
+  }
+  return out;
 }
 export function terminal(state: string): boolean {
   return ["SUCCEEDED", "FAILED", "CANCELLED", "RECOVERY_REQUIRED"].includes(

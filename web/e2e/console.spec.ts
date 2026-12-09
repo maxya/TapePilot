@@ -71,7 +71,6 @@ test.beforeAll(async () => {
   fixture = await mkdtemp(path.join(tmpdir(), "tapepilot-browser-"));
   const env = {
     ...process.env,
-    GOTOOLCHAIN: "go1.26.11",
     GOCACHE: process.env.GOCACHE || "/tmp/tapepilot-go-cache",
     TAPEPILOT_BROWSER_FIXTURE_DIR: fixture,
     TAPEPILOT_BROWSER_ORIGIN: origin,
@@ -91,6 +90,11 @@ test.beforeAll(async () => {
     "go",
     ["build", "-o", path.join(fixture, "tapepilot"), "./cmd/tapepilot"],
     { cwd: repo, env, timeout: 120000 },
+  );
+  await mkdir(path.join(fixture, "source/documents"));
+  await writeFile(
+    path.join(fixture, "source/documents/nested.txt"),
+    "Directory browse fixture\n",
   );
   password = (await readFile(path.join(fixture, "password"), "utf8")).trim();
   volume = (await readFile(path.join(fixture, "volume"), "utf8")).trim();
@@ -182,9 +186,40 @@ test.describe.serial("real simulator console", () => {
     await page.getByLabel("Source", { exact: true }).selectOption("sample");
     await page.getByLabel("Target tape", { exact: true }).selectOption(volume);
     await page
+      .getByRole("button", { name: "Browse source", exact: true })
+      .click();
+    await page.getByRole("button", { name: "documents", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Use this directory", exact: true })
+      .click();
+    await expect(
+      page.getByLabel("Relative subtree", { exact: false }),
+    ).toHaveValue("documents");
+    await page
+      .getByRole("button", { name: "Source parent directory", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Use this directory", exact: true })
+      .click();
+    await expect(
+      page.getByLabel("Relative subtree", { exact: false }),
+    ).toHaveValue("");
+    await page
       .getByRole("button", { name: "Save profile", exact: true })
       .click();
     await expect(page.getByText("Backup profile saved.")).toBeVisible();
+    await page
+      .getByRole("button", { name: "Edit profile", exact: true })
+      .click();
+    await page.getByLabel("Excluded relative paths").fill("unrelated.tmp");
+    await page
+      .getByRole("button", { name: "Save profile changes", exact: true })
+      .click();
+    const savedProfiles = await (
+      await page.request.get("/api/v1/backup-profiles")
+    ).json();
+    expect(savedProfiles[0].revision).toBe(2);
+    expect(savedProfiles[0].exclusions).toEqual(["unrelated.tmp"]);
     await page
       .getByRole("button", { name: "Preview backup", exact: true })
       .click();
@@ -192,7 +227,7 @@ test.describe.serial("real simulator console", () => {
     let firstJob = "";
     const runPattern = "**/api/v1/backup-profiles/*/run";
     await page.route(runPattern, async (route) => {
-      firstKey = route.request().headers()["idempotency-key"];
+      firstKey = route.request().headers()["idempotency-key"] || "";
       const response = await route.fetch();
       const job = await response.json();
       firstJob = job.id;
@@ -219,8 +254,42 @@ test.describe.serial("real simulator console", () => {
     expect(
       rows.filter((job: { kind: string }) => job.kind === "BACKUP"),
     ).toHaveLength(1);
+    await nav(page, "Overview");
+    await expect(
+      page.getByRole("region", { name: "Live backup summary" }),
+    ).toContainText("Last verified backup");
+    const dashboard = await (
+      await page.request.get("/api/v1/dashboard")
+    ).json();
+    expect(dashboard.last_verified_backup.job_id).toBe(firstJob);
     await nav(page, "Catalog");
     await page.getByLabel("Archived path", { exact: true }).fill("example.txt");
+    await page
+      .getByRole("button", { name: "Search catalog", exact: true })
+      .click();
+    await expect(
+      page.getByRole("cell", { name: "example.txt", exact: true }),
+    ).toBeVisible();
+    await page
+      .getByText("Filter by tape, source, job or archive date", { exact: true })
+      .click();
+    await page.getByLabel("Tape label", { exact: true }).fill("absent-tape");
+    await page
+      .getByRole("button", { name: "Search catalog", exact: true })
+      .click();
+    await expect(
+      page.getByText("No matching paths", { exact: true }),
+    ).toBeVisible();
+    await page.getByLabel("Tape label", { exact: true }).fill("lab");
+    await page
+      .getByLabel("Backup or import job UUID", { exact: true })
+      .fill(firstJob);
+    await page
+      .getByLabel("Archive created after", { exact: true })
+      .fill("2020-01-01T00:00");
+    await page
+      .getByLabel("Archive created before", { exact: true })
+      .fill("2099-01-01T00:00");
     await page
       .getByRole("button", { name: "Search catalog", exact: true })
       .click();
@@ -232,6 +301,22 @@ test.describe.serial("real simulator console", () => {
       .click();
     await page.getByLabel("Restore the full archive").uncheck();
     await page.getByLabel("Select example.txt", { exact: true }).check();
+    await page
+      .getByRole("button", { name: "Archive root", exact: true })
+      .click();
+    await page.getByRole("button", { name: "documents", exact: true }).click();
+    await expect(
+      page.getByRole("cell", { name: "documents/nested.txt", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("1 members selected across loaded directories and pages."),
+    ).toBeVisible();
+    await page
+      .getByRole("button", { name: "Parent directory", exact: true })
+      .click();
+    await expect(
+      page.getByLabel("Select example.txt", { exact: true }),
+    ).toBeChecked();
     await page.getByLabel("Restore root", { exact: true }).selectOption("out");
     await page.getByLabel("New destination name").fill("browser-selected");
     await page
@@ -240,6 +325,9 @@ test.describe.serial("real simulator console", () => {
     await expect(
       page.getByRole("region", { name: "Restore preview" }),
     ).toContainText("out/browser-selected");
+    await page.route("**/api/v1/jobs/*/stream", (route) =>
+      route.abort("failed"),
+    );
     await page
       .getByRole("button", { name: "Run restore", exact: true })
       .click();
@@ -248,6 +336,7 @@ test.describe.serial("real simulator console", () => {
     await expect(restored).toContainText("out/browser-selected");
     await expect(restored).toContainText("added by selection expansion");
     await expect(restored).toContainText("Integrity basis");
+    await page.unroute("**/api/v1/jobs/*/stream");
     expect(
       await readFile(
         path.join(fixture, "restored/browser-selected/example.txt"),
@@ -267,7 +356,6 @@ test.describe.serial("real simulator console", () => {
       "fresh destination name",
     );
     await nav(page, "Overview");
-    await mkdir(path.join(repo, "docs/images"), { recursive: true });
     await page.getByRole("link", { name: "Skip to content" }).focus();
     await page.keyboard.press("Enter");
     await expect(page.locator("#main")).toBeFocused();
@@ -276,7 +364,11 @@ test.describe.serial("real simulator console", () => {
         document.activeElement.blur();
     });
     await expect(page.locator(".skip")).not.toBeInViewport();
-    if (browserName === "chromium") {
+    if (
+      browserName === "chromium" &&
+      process.env.TAPEPILOT_UPDATE_DOCS_SCREENSHOT === "1"
+    ) {
+      await mkdir(path.join(repo, "docs/images"), { recursive: true });
       await page.screenshot({
         path: path.join(repo, "docs/images/simulator-dashboard.png"),
         fullPage: true,
@@ -305,6 +397,15 @@ test.describe.serial("real simulator console", () => {
       .getByLabel("Barcode (optional)", { exact: false })
       .fill("LAB-BROWSER-001");
     await page.getByRole("button", { name: "Save catalog metadata" }).click();
+    await expect(
+      page.getByRole("cell", { name: "LAB-BROWSER-001", exact: true }),
+    ).toBeVisible();
+    const inventorySearch = page.getByLabel("Search inventory");
+    await inventorySearch.fill("absent-barcode");
+    await page.getByRole("button", { name: "Find tapes" }).click();
+    await expect(page.getByText("No tapes match this search.")).toBeVisible();
+    await inventorySearch.fill("LAB-BROWSER-001");
+    await page.getByRole("button", { name: "Find tapes" }).click();
     await expect(
       page.getByRole("cell", { name: "LAB-BROWSER-001", exact: true }),
     ).toBeVisible();
@@ -348,12 +449,20 @@ test.describe.serial("real simulator console", () => {
       .getByRole("button", { name: "Save schedule", exact: true })
       .click();
     await expect(page.getByText("Schedule saved.")).toBeVisible();
+    await expect(page.getByText(/^Next scheduled slot /)).toBeVisible();
+    await expect(
+      page.getByText("Last outcome No consumed slot", { exact: true }),
+    ).toBeVisible();
     await page
       .getByRole("button", { name: "Pause schedule", exact: true })
       .click();
     await expect(
       page.getByRole("button", { name: "Enable schedule", exact: true }),
     ).toBeVisible();
+    await nav(page, "System");
+    await expect(
+      page.getByRole("region", { name: "Email settings" }),
+    ).toContainText("Email delivery is disabled");
     await nav(page, "Alerts");
     const mark = page.getByRole("button", { name: "Mark read", exact: true });
     if (await mark.count()) {
@@ -436,7 +545,7 @@ test.describe.serial("real simulator console", () => {
       if (!Number.isSafeInteger(size) || size < 0)
         throw Error("Synthetic fixture has unsupported raw TAR size");
       if ((header[156] === 0 || header[156] === 48) && size > 0) {
-        raw[offset + 512] ^= 1;
+        raw[offset + 512] = (raw[offset + 512] ?? 0) ^ 1;
         changed = true;
         break;
       }
@@ -485,5 +594,76 @@ test.describe.serial("real simulator console", () => {
     ).toHaveText(
       String(allRows.filter((row) => row.integrity === "VERIFIED").length),
     );
+  });
+  test("job history loads older pages and filters on the server", async ({
+    page,
+  }) => {
+    const newest = {
+      id: "00000000-0000-4000-8000-000000000001",
+      kind: "INSPECT",
+      state: "SUCCEEDED",
+      phase: "complete",
+      volume_id: "",
+      created_at: "2026-11-25T12:00:00Z",
+    };
+    const older = {
+      ...newest,
+      id: "00000000-0000-4000-8000-000000000002",
+      kind: "REWIND",
+      state: "FAILED",
+      created_at: "2026-11-24T12:00:00Z",
+    };
+    const queries: URLSearchParams[] = [];
+    // Backend keyset semantics have SQLite/API tests. These isolated responses
+    // verify the browser follows the cursor and requests the chosen state.
+    await page.route("**/api/v1/jobs*", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname !== "/api/v1/jobs") {
+        await route.continue();
+        return;
+      }
+      queries.push(url.searchParams);
+      const filtered = url.searchParams.get("state") === "FAILED";
+      const next = url.searchParams.get("cursor") === "older-page";
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        headers: !filtered && !next ? { "X-Next-Cursor": "older-page" } : {},
+        body: JSON.stringify(filtered || next ? [older] : [newest]),
+      });
+    });
+    await login(page);
+    await nav(page, "Jobs");
+    const history = page.getByRole("region", {
+      name: "Job history",
+      exact: true,
+    });
+    await expect(
+      history.getByRole("heading", { name: "inspect", exact: true }),
+    ).toBeVisible();
+    await history
+      .getByRole("button", { name: "Load older jobs", exact: true })
+      .click();
+    await expect(
+      history.getByRole("heading", { name: "rewind", exact: true }),
+    ).toBeVisible();
+    expect(queries.some((query) => query.get("cursor") === "older-page")).toBe(
+      true,
+    );
+    await history.getByLabel("State", { exact: true }).selectOption("FAILED");
+    await expect(
+      history.getByRole("heading", { name: "inspect", exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      history.getByRole("heading", { name: "rewind", exact: true }),
+    ).toBeVisible();
+    await expect(
+      history.getByRole("button", { name: "Load older jobs", exact: true }),
+    ).toHaveCount(0);
+    expect(
+      queries.some(
+        (query) => query.get("state") === "FAILED" && !query.has("cursor"),
+      ),
+    ).toBe(true);
   });
 });

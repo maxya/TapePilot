@@ -1,38 +1,29 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"os"
+	"path/filepath"
 
+	"github.com/maxya/TapePilot/internal/hostfile"
 	"github.com/maxya/TapePilot/internal/qualification"
-	"golang.org/x/sys/unix"
 )
 
 // Open only a pinned regular document. A mistaken device path must never cause
 // even a read-only tape open when evaluating an offline evidence submission.
 func checkQualification(filename string, out io.Writer) (err error) {
-	fd, e := unix.Open(filename, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	absolute, e := filepath.Abs(filename)
 	if e != nil {
 		return e
 	}
-	pin := os.NewFile(uintptr(fd), "evidence")
-	defer pin.Close()
-	info, e := pin.Stat()
+	raw, e := hostfile.Read(absolute, 0, 1<<20)
 	if e != nil {
 		return e
 	}
-	if !info.Mode().IsRegular() {
-		return errors.New("qualification evidence must be a regular file")
-	}
-	f, e := os.Open(fmt.Sprintf("/proc/self/fd/%d", fd))
+	report, e := qualification.Check(bytes.NewReader(raw))
 	if e != nil {
-		return e
-	}
-	report, e := qualification.Check(f)
-	if e = errors.Join(e, f.Close()); e != nil {
 		return e
 	}
 	if e = json.NewEncoder(out).Encode(report); e != nil {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"unsafe"
 
 	"github.com/maxya/TapePilot/internal/tape"
@@ -59,6 +60,8 @@ func (f *qualifiedRecordFile) WriteRecord(record []byte) (int, error) {
 	}
 	// One raw syscall only. No short-write loop, EINTR retry, padding or buffering.
 	n, _, errno := unix.Syscall(unix.SYS_WRITE, f.file.Fd(), uintptr(unsafe.Pointer(&record[0])), uintptr(len(record)))
+	runtime.KeepAlive(f.file)
+	runtime.KeepAlive(record)
 	if errno != 0 {
 		return int(n), errno
 	}

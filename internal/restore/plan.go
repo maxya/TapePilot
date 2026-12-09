@@ -83,7 +83,7 @@ func canonical(raw string) (string, error) {
 	if raw == "." || raw == "./" {
 		return ".", nil
 	}
-	if strings.HasPrefix(raw, "./") {
+	for strings.HasPrefix(raw, "./") {
 		raw = strings.TrimPrefix(raw, "./")
 	}
 	raw = strings.TrimSuffix(raw, "/")
@@ -129,6 +129,17 @@ func graphContext(ctx context.Context, members []store.Member) (map[string]store
 		}
 		if (m.Type == string(tar.TypeSymlink) || m.Type == string(tar.TypeLink)) && (!utf8.ValidString(m.LinkTarget) || m.LinkTarget == "" || strings.ContainsRune(m.LinkTarget, 0) || len(m.LinkTarget) > 4096) {
 			return nil, nil, ErrUnsafe
+		}
+		if m.Type == string(tar.TypeLink) {
+			// The extraction policy requires the target to have appeared earlier.
+			// Reject unsupported ordering during preview as well as spool scanning.
+			target, err := canonical(m.LinkTarget)
+			if err != nil {
+				return nil, nil, err
+			}
+			if _, err = linkTarget(nodes, target); err != nil {
+				return nil, nil, err
+			}
 		}
 		m.Path = name
 		nodes[name] = m
@@ -400,5 +411,34 @@ func (r *Restore) Preview(ctx context.Context, options Options) (Plan, error) {
 			p.Truncated = true
 		}
 	}
+	// Preview must reject an impossible destination before the operator queues
+	// work or loads media. Execute repeats this check because free space changes.
+	if err = r.previewSpace(p); err != nil {
+		return Plan{}, err
+	}
 	return p, nil
+}
+
+func (r *Restore) previewSpace(p Plan) (err error) {
+	outputRoot, err := trustedRoot(p.root)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, outputRoot.Close()) }()
+	spoolRoot, err := trustedRoot(r.Spool)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, spoolRoot.Close()) }()
+	output, err := outputRoot.Open(".")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, output.Close()) }()
+	spool, err := spoolRoot.Open(".")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, spool.Close()) }()
+	return checkSpace(spool, output, p.SpoolBytes, p.OutputBytes, r.ReserveBytes)
 }

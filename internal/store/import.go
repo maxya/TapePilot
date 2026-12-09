@@ -68,6 +68,8 @@ func (s *Store) RegisterImportedVolume(ctx context.Context, job string, v Volume
 		} else if errors.Is(err, sql.ErrNoRows) {
 			if v.CreatedAt == "" {
 				v.CreatedAt = stamp()
+			} else if v.CreatedAt, err = catalogInstant(v.CreatedAt); err != nil {
+				return err
 			}
 			if _, err = tx.ExecContext(ctx, "INSERT INTO volumes(id,kind,label,location,generation,state,header_sha256,created_at,barcode) VALUES(?,?,?,?,?,?,?,?,?)", v.ID, v.Kind, v.Label, v.Location, v.Generation, v.State, nullable(v.HeaderSHA256), v.CreatedAt, v.Barcode); err != nil {
 				return err

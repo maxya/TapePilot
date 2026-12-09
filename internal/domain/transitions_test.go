@@ -8,7 +8,7 @@ import (
 )
 
 func TestContractMatchesArchitecture(t *testing.T) {
-	data, err := os.ReadFile("../../docs/ARCHITECTURE.md")
+	data, err := os.ReadFile("../../docs/adr/0002-contract-boundaries.md")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,12 +22,6 @@ func TestContractMatchesArchitecture(t *testing.T) {
 		edges[[2]State{State(match[1]), State(match[2])}] = true
 	}
 	for _, e := range TransitionContract() {
-		if e.From == Preflight && e.To == Cancelled {
-			if e.Requirement == "" {
-				t.Fatal("missing cancellation evidence requirement")
-			}
-			continue
-		}
 		key := [2]State{e.From, e.To}
 		if !edges[key] || e.Requirement == "" {
 			t.Fatalf("unexpected edge %#v", e)

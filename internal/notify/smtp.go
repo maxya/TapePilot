@@ -5,18 +5,16 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/smtp"
 	"net/textproto"
-	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
-	"golang.org/x/sys/unix"
+	"github.com/maxya/TapePilot/internal/hostfile"
 )
 
 type Message struct {
@@ -49,23 +47,8 @@ func failure(e error) *DeliveryError {
 	return &DeliveryError{Code: "SMTP_PROTOCOL_FAILED", Temporary: false}
 }
 func secret(path string) (string, error) {
-	fd, e := unix.Open(path, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if e != nil {
-		return "", ErrConfig
-	}
-	pinned := os.NewFile(uintptr(fd), "smtp-secret")
-	defer pinned.Close()
-	info, e := pinned.Stat()
-	if e != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() < 1 || info.Size() > 1024 {
-		return "", ErrConfig
-	}
-	file, e := os.Open(fmt.Sprintf("/proc/self/fd/%d", fd))
-	if e != nil {
-		return "", ErrConfig
-	}
-	raw, e := io.ReadAll(io.LimitReader(file, 1025))
-	e = errors.Join(e, file.Close())
-	if e != nil || len(raw) > 1024 {
+	raw, e := hostfile.Read(path, 0077, 1024)
+	if e != nil || len(raw) < 1 {
 		return "", ErrConfig
 	}
 	password := strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
@@ -89,7 +72,7 @@ func send(ctx context.Context, c Config, message Message, tlsSettings *tls.Confi
 		return result, &DeliveryError{Code: "SMTP_INVALID_MESSAGE"}
 	}
 	switch message.Code {
-	case "WAITING_MEDIA", "SUCCEEDED", "FAILED", "RECOVERY_REQUIRED", "RESTORE_PUBLISHED":
+	case "SMTP_TEST", "WAITING_MEDIA", "SUCCEEDED", "FAILED", "RECOVERY_REQUIRED", "RESTORE_PUBLISHED":
 	default:
 		return result, &DeliveryError{Code: "SMTP_INVALID_MESSAGE"}
 	}
@@ -148,7 +131,13 @@ func send(ctx context.Context, c Config, message Message, tlsSettings *tls.Confi
 	if e != nil {
 		return result, failure(e)
 	}
-	content := "From: " + c.From + "\r\nTo: " + c.To + "\r\nDate: " + time.Now().UTC().Format(time.RFC1123Z) + "\r\nMessage-ID: <tapepilot-" + id.String() + "-" + strconv.FormatInt(message.ID, 10) + "@local.invalid>\r\nSubject: TapePilot job " + message.Code + "\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nJob " + id.String() + "\r\nState " + message.Code + "\r\nOpen your TapePilot console for details.\r\n"
+	subject := "TapePilot job " + message.Code
+	text := "Job " + id.String() + "\r\nState " + message.Code + "\r\nOpen your TapePilot console for details.\r\n"
+	if message.Code == "SMTP_TEST" {
+		subject = "TapePilot email test"
+		text = "This test was requested by your TapePilot administrator.\r\n"
+	}
+	content := "From: " + c.From + "\r\nTo: " + c.To + "\r\nDate: " + time.Now().UTC().Format(time.RFC1123Z) + "\r\nMessage-ID: <tapepilot-" + id.String() + "-" + strconv.FormatInt(message.ID, 10) + "@local.invalid>\r\nSubject: " + subject + "\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + text
 	if _, e = io.WriteString(body, content); e != nil {
 		return result, failure(errors.Join(e, body.Close()))
 	}

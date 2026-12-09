@@ -91,7 +91,11 @@ func WriteError(w http.ResponseWriter, r *http.Request, status int, code, messag
 		w.Header().Set("Retry-After", "30")
 	}
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code, "message": message, "request_id": RequestID(r)}})
+	requestID := RequestID(r)
+	if requestID == "" {
+		requestID = w.Header().Get("X-Request-ID")
+	}
+	json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code, "message": message, "request_id": requestID}})
 }
 func (a *Auth) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

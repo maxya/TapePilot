@@ -8,7 +8,7 @@ printf 'Clean verification directory: %s\n' "$work"
 # Select project inputs explicitly. Host secrets and runtime state stay outside.
 cd "$repo"
 tar --exclude=node_modules --exclude=.svelte-kit --exclude=web/build \
-    -cf - .node-version .dockerignore .github/workflows Makefile README.md NAME_OVERRIDE.md CODEX_BOOTSTRAP.md AGENTS.md SECURITY.md CONTRIBUTING.md \
+    -cf - .node-version .dockerignore .github/workflows Makefile README.md SECURITY.md CONTRIBUTING.md \
     go.mod go.sum api cmd compose.yaml config deploy docs internal schemas scripts tests web |
     tar -xf - -C "$work"
 cd "$work"

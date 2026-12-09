@@ -12,8 +12,8 @@ import (
 )
 
 func adminCommand(r *app.Runtime, args []string) error {
-	if len(args) != 1 || (args[0] != "bootstrap" && args[0] != "reset") {
-		return errors.New("expected admin bootstrap or admin reset")
+	if len(args) != 1 || (args[0] != "init" && args[0] != "bootstrap" && args[0] != "reset") {
+		return errors.New("expected admin init or admin reset")
 	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		return errors.New("administrator credentials require an interactive local terminal")
@@ -35,7 +35,7 @@ func adminCommand(r *app.Runtime, args []string) error {
 	if !bytes.Equal(first, second) {
 		return errors.New("password confirmation does not match")
 	}
-	if args[0] == "bootstrap" {
+	if args[0] != "reset" {
 		return auth.Bootstrap(context.Background(), r.Store, string(first))
 	}
 	return auth.Reset(context.Background(), r.Store, string(first))

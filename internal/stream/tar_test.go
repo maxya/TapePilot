@@ -116,6 +116,9 @@ func TestMbufferExactBytes(t *testing.T) {
 		binary = "/usr/bin/mbuffer"
 	}
 	if _, e := os.Stat(binary); e != nil {
+		if os.Getenv("CI") == "true" || os.Getenv("TAPEPILOT_REQUIRE_MBUFFER") == "1" {
+			t.Fatalf("required mbuffer binary unavailable at %s: %v", binary, e)
+		}
 		t.Skip("mbuffer is unavailable")
 	}
 	raw := make([]byte, 3*tape.RecordBytes)
@@ -163,6 +166,18 @@ func TestMbufferExactBytes(t *testing.T) {
 	if _, e = produce(ctx, p, writer, binary); e == nil {
 		t.Fatal("cancellation ignored")
 	}
+}
+
+func TestProducerChildFailureIsReaped(t *testing.T) {
+	root := t.TempDir()
+	if e := os.WriteFile(filepath.Join(root, "sample"), []byte("hello"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	p, e := source.Create(context.Background(), []source.Root{{ID: "s", Path: root}}, "s", "", t.TempDir(), nil, source.DefaultLimits())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer p.Close()
 	// A fixed test executable that rejects mbuffer's arguments must be reaped,
 	// and its nonzero status must prevent a successful result.
 	if _, e = produce(context.Background(), p, &sink{}, "/usr/bin/false"); !errors.Is(e, ErrProducer) {

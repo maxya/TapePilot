@@ -83,3 +83,28 @@ func TestBarcodeSurvivesManagedReimport(t *testing.T) {
 		t.Fatal(actual, err)
 	}
 }
+
+func TestVolumeSearchPagesAndLiteralMetadata(t *testing.T) {
+	s, _ := openTest(t)
+	for _, label := range []string{"Lab one", "Lab two", "Other"} {
+		if err := s.CreateVolume(ctx, Volume{ID: uuid.NewString(), Label: label, Kind: "MANAGED", State: domain.Unclassified, Location: "Shelf_1%"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := s.SearchVolumes(ctx, "Lab", "", "", 1)
+	if err != nil || len(first) != 1 {
+		t.Fatal(first, err)
+	}
+	next, err := s.SearchVolumes(ctx, "Lab", first[0].CreatedAt, first[0].ID, 10)
+	if err != nil || len(next) != 1 || next[0].ID == first[0].ID {
+		t.Fatal(next, err)
+	}
+	literal, err := s.SearchVolumes(ctx, "_1%", "", "", 10)
+	if err != nil || len(literal) != 3 {
+		t.Fatal(literal, err)
+	}
+	missing, err := s.SearchVolumes(ctx, "_%", "", "", 10)
+	if err != nil || len(missing) != 0 {
+		t.Fatal(missing, err)
+	}
+}

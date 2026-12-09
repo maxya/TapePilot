@@ -1,0 +1,22 @@
+# Optional Linux host layout for application-owned simulator state and private restores.
+# The operator provisions each host directory first. Sources stay read-only.
+services:
+  backend:
+    volumes:
+      - type: bind
+        source: ./deploy/native.example.yaml
+        target: /etc/tapepilot/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/tapepilot/sources/nas
+        target: /srv/tapepilot/sources/nas
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/tapepilot/restores
+        target: /srv/tapepilot/restores
+        bind:
+          create_host_path: false

@@ -11,3 +11,5 @@ Every backup scans the entire loaded media chain, checks UUID and header digest,
 Progress persists accepted write bytes and independently observed readback bytes. Waiting-media rechecks preserve telemetry with `progress.FromSnapshot` and create fresh tape authority. Cancellation and uncertain writes never replay automatically. Failure hooks are unexported test instrumentation. Simulator fault controls belong to local tests and are absent from configuration and HTTP contracts.
 
 Tests include ordinary GNU tar extraction after closing the catalog, actual SQLite trigger-induced publication failure, initialization and backup fault boundaries, stale local arming, cancellation at publication, revocation, byte corruption and actual scheduler media rechecks. All inputs are synthetic.
+
+Backup preview applies the same conservative native-capacity calculation as execution when a fresh simulator lease identifies the loaded target. Offline, busy and unrelated cartridges supply no target capacity bound. A fresh simulator lease has its own disposable position. Execution independently scans and rechecks capacity before any writer open.

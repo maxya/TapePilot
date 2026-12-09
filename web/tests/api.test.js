@@ -74,17 +74,34 @@ test("formatting keeps unknown observations distinct from zero", () => {
 
 test("operator failure descriptions explain safe corrective actions", async () => {
   const { failureMessage } = await import("../src/lib/api.ts");
-  for (const [code, text] of [
+  /** @type {readonly (readonly [string, string])[]} */
+  const cases = [
     ["UNSAFE_ARCHIVE", "Restore is blocked"],
     ["INSUFFICIENT_SPACE", "Free space"],
     ["RESTORE_DESTINATION_UNAVAILABLE", "fresh destination"],
     ["SOURCE_CHANGED", "fresh backup preview"],
-  ])
+  ];
+  for (const [code, text] of cases)
     assert.ok(failureMessage(code).includes(text));
   assert.equal(
     failureMessage("NEW_CODE", "Server explanation"),
     "Server explanation",
   );
+});
+
+test("escapeControlChars escapes C0/C1/DEL and BiDi overrides without normalizing UTF-8", async () => {
+  const { escapeControlChars } = await import("../src/lib/api.ts");
+  assert.equal(escapeControlChars("plain/file.txt"), "plain/file.txt");
+  assert.equal(
+    escapeControlChars("line1\nline2\r\t\x00\x1b\x7f"),
+    "line1\\nline2\\r\\t\\u{0000}\\u{001B}\\u{007F}",
+  );
+  assert.equal(
+    escapeControlChars("doc\u202etxt.exe"),
+    "doc\\u{202E}txt.exe",
+  );
+  const decomposed = "cafe\u0301.txt";
+  assert.equal(escapeControlChars(decomposed), decomposed);
 });
 
 test("legacy archives preserve a nullable commit index", async () => {

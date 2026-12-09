@@ -378,3 +378,25 @@ func TestManagedSourceMismatchUpdatesIntegrityButSpoolFailureDoesNot(t *testing.
 		})
 	}
 }
+
+func TestPreviewRejectsInsufficientSpaceWithoutMediaOrFilesystemChanges(t *testing.T) {
+	f := fixtureRestore(t, false)
+	// An offline preview needs catalog and filesystem facts only.
+	f.r.Drive = nil
+	options := f.options("preview-space")
+	if _, err := f.r.Preview(ctx, options); err != nil {
+		t.Fatal(err)
+	}
+	// Leave arithmetic headroom while requiring more space than a local test
+	// filesystem can supply. Concurrent builds cannot change this outcome.
+	f.r.ReserveBytes = math.MaxInt64 / 2
+	if _, err := f.r.Preview(ctx, options); !errors.Is(err, ErrSpace) {
+		t.Fatalf("preview should reject unavailable capacity, got %v", err)
+	}
+	for _, dir := range []string{f.r.Spool, filepath.Join(f.root, "output")} {
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("preview modified %s: %v, %v", dir, entries, err)
+		}
+	}
+}

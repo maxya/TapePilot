@@ -1,17 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/maxya/TapePilot/internal/hostfile"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
@@ -24,6 +27,7 @@ import (
 	"github.com/maxya/TapePilot/internal/domain"
 	"github.com/maxya/TapePilot/internal/engine"
 	"github.com/maxya/TapePilot/internal/jobs"
+	"github.com/maxya/TapePilot/internal/lanapi"
 	"github.com/maxya/TapePilot/internal/notify"
 	"github.com/maxya/TapePilot/internal/schedule"
 	"github.com/maxya/TapePilot/internal/store"
@@ -31,10 +35,10 @@ import (
 	"net/url"
 )
 
-const usage = `tapepilot [-config FILE] COMMAND
+const usage = `tapepilot [-config FILE] [-lan-config FILE] COMMAND
   serve | validate | version | healthcheck | doctor | qualification-check EVIDENCE.json
   tape-alerts CAPTURE --layout LAYOUT --qualification-ref REFERENCE --pdt 1
-  physical-doctor --confirm-read-only --confirm-write-protected
+  physical-doctor --confirm-read-only --confirm-write-protected [--publish]
   physical-snapshot LEGACY_ROOT MAX_FILES MAX_BYTES --confirm-read-only --confirm-write-protected
   sim-create CARTRIDGE CAPACITY_BYTES | sim-insert CARTRIDGE | sim-status
   initialize CARTRIDGE LABEL --confirm-synthetic
@@ -43,7 +47,7 @@ const usage = `tapepilot [-config FILE] COMMAND
   verify VOLUME | inspect | rewind | unload
   jobs | volumes | run-one | cancel JOB | recheck JOB | snapshot FRESH_PATH
   import [EXPECTED_VOLUME] | legacy-import SOURCE LABEL --confirm
-  admin bootstrap | admin reset
+  admin init | admin reset
   archives VOLUME | members ARCHIVE | search TEXT | descriptor VOLUME | catalog-ndjson VOLUME | recovery-text VOLUME
   restore-preview ARCHIVE ROOT NEW_NAME (all | MEMBER_ID...)
   restore ARCHIVE ROOT NEW_NAME (all | MEMBER_ID...) [--legacy SOURCE]
@@ -51,19 +55,38 @@ Offline commands require exclusive ownership of the configured state directory.`
 
 func main() {
 	file := flag.String("config", "", "simulator configuration file")
+	lanFile := flag.String("lan-config", "", "optional direct HTTPS machine API configuration")
 	container := flag.Bool("container", false, "listen on a private container network")
 	flag.Usage = func() { fmt.Fprintln(flag.CommandLine.Output(), usage) }
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *file, *container, flag.Args(), os.Stdout); err != nil {
+	if err := runLAN(ctx, *file, *lanFile, *container, flag.Args(), os.Stdout); err != nil {
 		log.Print(err)
 		os.Exit(1)
 	}
 }
-func run(ctx context.Context, file string, container bool, args []string, out io.Writer) (err error) {
+func run(ctx context.Context, file string, container bool, args []string, out io.Writer) error {
+	return runLAN(ctx, file, "", container, args, out)
+}
+func runLAN(ctx context.Context, file, lanFile string, container bool, args []string, out io.Writer) (err error) {
 	if len(args) == 0 {
 		args = []string{"serve"}
+	}
+	var lan *lanapi.Config
+	if lanFile != "" {
+		if len(args) != 1 || args[0] != "serve" {
+			return errors.New("-lan-config requires serve")
+		}
+		absoluteLAN, e := filepath.Abs(lanFile)
+		if e != nil {
+			return e
+		}
+		value, e := lanapi.Load(absoluteLAN, container)
+		if e != nil {
+			return e
+		}
+		lan = &value
 	}
 	if args[0] == "tape-alerts" {
 		return alertsCommand(args, out)
@@ -75,34 +98,53 @@ func run(ctx context.Context, file string, container bool, args []string, out io
 		return checkQualification(args[1], out)
 	}
 	c := config.Default()
-	if len(args) == 1 {
-		switch args[0] {
-		case "version":
-			_, err := fmt.Fprintln(out, "TapePilot simulator development")
-			return err
-		case "healthcheck":
-			client := http.Client{Timeout: 2 * time.Second}
-			resp, err := client.Get("http://127.0.0.1:8788/api/v1/health")
-			if err != nil {
-				return err
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode != 200 {
-				return errors.New("health check failed")
-			}
-			return nil
-		}
+	if len(args) == 1 && args[0] == "version" {
+		_, err := fmt.Fprintln(out, "TapePilot simulator development")
+		return err
 	}
 	if file != "" {
-		f, err := os.Open(file)
+		absolute, err := filepath.Abs(file)
 		if err != nil {
 			return err
 		}
-		var e error
-		c, e = config.Read(f)
-		if err = errors.Join(e, f.Close()); err != nil {
+		raw, err := hostfile.Read(absolute, 0, 4096)
+		if err != nil {
 			return err
 		}
+		c, err = config.Read(bytes.NewReader(raw))
+		if err != nil {
+			return err
+		}
+	}
+	if len(args) == 1 && args[0] == "healthcheck" {
+		addr := "127.0.0.1:8788"
+		if !container && webui.Embedded() {
+			u, e := url.Parse(c.PublicOrigin)
+			if e != nil {
+				return e
+			}
+			if u.Scheme == "http" {
+				host := u.Hostname()
+				if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+					return errors.New("healthcheck requires a loopback public_origin")
+				}
+				port := u.Port()
+				if port == "" {
+					port = "80"
+				}
+				addr = net.JoinHostPort(host, port)
+			}
+		}
+		client := http.Client{Timeout: 2 * time.Second}
+		resp, err := client.Get("http://" + addr + "/api/v1/health")
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			return errors.New("health check failed")
+		}
+		return nil
 	}
 	if args[0] == "physical-doctor" || args[0] == "physical-snapshot" {
 		return physicalCommand(ctx, c, args, out)
@@ -122,7 +164,7 @@ func run(ctx context.Context, file string, container bool, args []string, out io
 	e, scheduler := services.Engine, services.Scheduler
 	encode := json.NewEncoder(out).Encode
 	if args[0] == "serve" && len(args) == 1 {
-		return serve(ctx, container, r, services)
+		return serveLAN(ctx, container, r, services, lan)
 	}
 	switch args[0] {
 	case "import", "legacy-import", "restore-preview", "restore", "members", "archives", "search", "descriptor", "catalog-ndjson", "recovery-text":
@@ -266,6 +308,9 @@ func run(ctx context.Context, file string, container bool, args []string, out io
 	return errors.New(usage)
 }
 func serve(ctx context.Context, container bool, r *app.Runtime, services app.Services) error {
+	return serveLAN(ctx, container, r, services, nil)
+}
+func serveLAN(ctx context.Context, container bool, r *app.Runtime, services app.Services, lan *lanapi.Config) error {
 	addr := "127.0.0.1:8788"
 	if container {
 		addr = "0.0.0.0:8788"
@@ -282,15 +327,48 @@ func serve(ctx context.Context, container bool, r *app.Runtime, services app.Ser
 			}
 		}
 	}
-	handler, err := api.NewConsole(r, services)
+	return serveAt(ctx, addr, container, r, services, lan)
+}
+
+func serveAt(ctx context.Context, addr string, container bool, r *app.Runtime, services app.Services, lan *lanapi.Config) error {
+	handler, machine, err := api.NewInterfaces(r, services)
 	if err != nil {
 		return err
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	srv := http.Server{Addr: addr, Handler: webui.Wrap(handler), ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384,
-		BaseContext: func(net.Listener) context.Context { return runCtx }}
-	workers := 3
+	newServer := func(address string, h http.Handler) *http.Server {
+		return &http.Server{Addr: address, Handler: h, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384, BaseContext: func(net.Listener) context.Context { return runCtx }}
+	}
+	servers := []*http.Server{newServer(addr, webui.Wrap(handler))}
+	if lan != nil {
+		if err = lan.Validate(container); err != nil {
+			return err
+		}
+		tlsConfig, e := lan.TLSConfig()
+		if e != nil {
+			return e
+		}
+		server := newServer(lan.ListenAddress, lan.Wrap(machine))
+		server.TLSConfig = tlsConfig
+		servers = append(servers, server)
+	}
+	// Reserve every listening socket before starting any scheduler or notifier.
+	// Failure closes the already bound listeners without accepting requests.
+	listeners := make([]net.Listener, 0, len(servers))
+	defer func() {
+		for _, listener := range listeners {
+			listener.Close()
+		}
+	}()
+	for _, server := range servers {
+		listener, e := net.Listen("tcp", server.Addr)
+		if e != nil {
+			return e
+		}
+		listeners = append(listeners, listener)
+	}
+	workers := 2 + len(servers)
 	if r.Settings.SMTP != nil {
 		workers++
 	}
@@ -300,13 +378,26 @@ func serve(ctx context.Context, container bool, r *app.Runtime, services app.Ser
 	}
 	go func() { ended <- services.Scheduler.Run(runCtx) }()
 	go func() { ended <- schedule.Run(runCtx, r, services.Scheduler.Wake) }()
-	go func() { ended <- srv.ListenAndServe() }()
+	for i, server := range servers {
+		listener := listeners[i]
+		go func() {
+			if server.TLSConfig != nil {
+				ended <- server.ServeTLS(listener, "", "")
+			} else {
+				ended <- server.Serve(listener)
+			}
+		}()
+	}
 	first := <-ended
 	cancel()
 	shutdownCtx, stop := context.WithTimeout(context.Background(), 8*time.Second)
 	defer stop()
-	shutdownErr := srv.Shutdown(shutdownCtx)
-	results := []error{first, shutdownErr}
+	results := []error{first}
+	for _, server := range servers {
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			results = append(results, err, server.Close())
+		}
+	}
 	for i := 1; i < workers; i++ {
 		results = append(results, <-ended)
 	}

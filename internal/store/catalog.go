@@ -36,6 +36,11 @@ func (s *Store) CreateVolume(ctx context.Context, v Volume) error {
 	}
 	if v.CreatedAt == "" {
 		v.CreatedAt = stamp()
+	} else {
+		var err error
+		if v.CreatedAt, err = catalogInstant(v.CreatedAt); err != nil {
+			return err
+		}
 	}
 	return s.transaction(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, "INSERT INTO volumes(id,kind,label,location,generation,state,header_sha256,created_at,barcode) VALUES(?,?,?,?,?,?,?,?,?)", v.ID, v.Kind, v.Label, v.Location, v.Generation, v.State, nullable(v.HeaderSHA256), v.CreatedAt, v.Barcode)
@@ -394,7 +399,26 @@ func (s *Store) ListVolumes(ctx context.Context, limit int) ([]Volume, error) {
 	if limit < 1 || limit > 500 {
 		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT id,kind,label,location,generation,state,COALESCE(header_sha256,''),created_at,barcode FROM volumes ORDER BY created_at,id LIMIT ?", limit)
+	return s.SearchVolumes(ctx, "", "", "", limit)
+}
+
+func (s *Store) SearchVolumes(ctx context.Context, text, afterCreated, afterID string, limit int) ([]Volume, error) {
+	if limit < 1 || limit > 500 || len(text) > 256 || strings.ContainsRune(text, 0) || (afterCreated == "") != (afterID == "") {
+		return nil, ErrOperations
+	}
+	if afterID != "" {
+		if _, err := uuid.Parse(afterID); err != nil {
+			return nil, ErrOperations
+		}
+		var err error
+		if afterCreated, err = instantFilter(afterCreated); err != nil {
+			return nil, ErrOperations
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,kind,label,location,generation,state,COALESCE(header_sha256,''),created_at,barcode
+        FROM volumes WHERE (created_at,id) > (?,?)
+        AND (?='' OR instr(id,?) OR instr(label,?) OR instr(location,?) OR instr(barcode,?))
+        ORDER BY created_at,id LIMIT ?`, afterCreated, afterID, text, text, text, text, text, limit)
 	if err != nil {
 		return nil, err
 	}

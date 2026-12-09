@@ -46,3 +46,22 @@ func TestNewSchedulesDoNotBackfillBeforeCreation(t *testing.T) {
 		t.Fatal("host-dependent timezone accepted")
 	}
 }
+
+func TestNextUsesDispatchDSTRulesAndRespectsPause(t *testing.T) {
+	tests := []struct{ zone, clock, now, due string }{
+		{"America/Chicago", "02:30", "2026-03-08T07:00:00Z", "2026-03-08T08:00:00Z"},
+		{"America/Chicago", "01:30", "2026-11-01T06:45:00Z", "2026-11-02T07:30:00Z"},
+		{"UTC", "12:00", "2026-11-24T12:00:00Z", "2026-11-25T12:00:00Z"},
+	}
+	for _, test := range tests {
+		s := store.Schedule{ProfileID: "2f2d805c-e530-4f68-ab29-5cb4c8f63319", Cadence: "daily", Timezone: test.zone, LocalTime: test.clock, Enabled: true}
+		next, ok, err := Next(s, instant(t, test.now))
+		if err != nil || !ok || !next.DueAt.Equal(instant(t, test.due)) {
+			t.Fatalf("next %#v %v %v", next, ok, err)
+		}
+		s.Enabled = false
+		if _, ok, err = Next(s, instant(t, test.now)); err != nil || ok {
+			t.Fatal(ok, err)
+		}
+	}
+}

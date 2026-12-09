@@ -1,0 +1,10 @@
+{
+  "@polka/url@1.0.0-next.29": {
+    "file": "notice-files/polka-url-1.0.0-next.29.LICENSE",
+    "source": "https://raw.githubusercontent.com/lukeed/polka/v1.0.0-next.29/license"
+  },
+  "sirv@3.0.2": {
+    "file": "notice-files/sirv-3.0.2.LICENSE",
+    "source": "https://raw.githubusercontent.com/lukeed/sirv/v3.0.2/license"
+  }
+}

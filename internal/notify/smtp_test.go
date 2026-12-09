@@ -54,6 +54,11 @@ func testCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
 	return pair, pool
 }
 func TestLocalTLSOnlyDeliveryAndTerseMessage(t *testing.T) {
+	for _, code := range []string{"SUCCEEDED", "SMTP_TEST"} {
+		t.Run(code, func(t *testing.T) { testLocalTLSMessage(t, code) })
+	}
+}
+func testLocalTLSMessage(t *testing.T, code string) {
 	pair, pool := testCertificate(t)
 	listener, e := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12})
 	if e != nil {
@@ -142,12 +147,12 @@ func TestLocalTLSOnlyDeliveryAndTerseMessage(t *testing.T) {
 	config := Config{Host: "127.0.0.1", Port: port, Username: "test-user", PasswordFile: secretPath, From: "tapepilot@example.invalid", To: "operator@example.invalid"}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	result, e := send(ctx, config, Message{ID: 1, JobID: "2f2d805c-e530-4f68-ab29-5cb4c8f63319", Code: "SUCCEEDED"}, &tls.Config{MinVersion: tls.VersionTLS12, ServerName: "127.0.0.1", RootCAs: pool})
+	result, e := send(ctx, config, Message{ID: 1, JobID: "2f2d805c-e530-4f68-ab29-5cb4c8f63319", Code: code}, &tls.Config{MinVersion: tls.VersionTLS12, ServerName: "127.0.0.1", RootCAs: pool})
 	if e != nil || !result.Accepted {
 		t.Fatal(result, e)
 	}
 	content := <-received
-	if !strings.Contains(content, "State SUCCEEDED") || !strings.Contains(content, "Message-ID:") || strings.Contains(content, "synthetic-smtp-secret") || strings.Contains(content, "test-user") || strings.Contains(content, secretPath) {
+	if !(strings.Contains(content, "State SUCCEEDED") || code == "SMTP_TEST" && strings.Contains(content, "Subject: TapePilot email test")) || !strings.Contains(content, "Message-ID:") || strings.Contains(content, "synthetic-smtp-secret") || strings.Contains(content, "test-user") || strings.Contains(content, secretPath) {
 		t.Fatal("message includes sensitive content")
 	}
 	if e = <-serverErr; e != nil {
@@ -273,5 +278,27 @@ func TestAcceptedMessageIsNeverRetriedAfterSessionCloseFailure(t *testing.T) {
 	}
 	if worked, e := deliverOne(ctx, db, Config{}, sender); e != nil || worked || calls != 1 {
 		t.Fatal("accepted message replayed", calls, e)
+	}
+}
+
+func TestSecretRejectsAliasedAncestor(t *testing.T) {
+	base := t.TempDir()
+	directory := filepath.Join(base, "real")
+	if err := os.Mkdir(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(directory, "password")
+	if err := os.WriteFile(file, []byte("synthetic-only-password\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := secret(file); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(directory, alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := secret(filepath.Join(alias, "password")); !errors.Is(err, ErrConfig) {
+		t.Fatal(err)
 	}
 }

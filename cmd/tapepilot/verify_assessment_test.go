@@ -118,6 +118,17 @@ func TestCLIVerificationAssessmentFailureAndExplicitFixtureRecovery(t *testing.T
 		t.Fatal("corrupted volume job reported success")
 	}
 	after := archiveState()
+	db, err := store.Open(ctx, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary, err := db.Dashboard(ctx)
+	if closeErr := db.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err != nil || summary.LastVerified == nil || summary.LastVerified.ID != before[1].ID {
+		t.Fatal("dashboard must show the earlier still-verified backup", summary, err)
+	}
 	if after[1].ID != before[1].ID || after[1].Integrity != domain.Verified || after[1].SHA256 != before[1].SHA256 {
 		t.Fatal("verified prefix changed", after[1])
 	}

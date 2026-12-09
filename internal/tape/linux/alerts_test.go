@@ -102,6 +102,13 @@ func TestOfflineCaptureNeverOpensDevicesOrSymlinks(t *testing.T) {
 			t.Fatal("system/device path reached content open", e)
 		}
 	}
+	parentAlias := filepath.Join(t.TempDir(), "parent-alias")
+	if e := os.Symlink(root, parentAlias); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := ReadCapturedTapeAlerts(filepath.Join(parentAlias, "tapealert.bin"), alertProfile()); !errors.Is(e, ErrTapeAlertCapture) {
+		t.Fatal("capture ancestor alias accepted", e)
+	}
 	if len(QualifiedWriteProfiles()) != 0 {
 		t.Fatal("diagnostics opened hardware write gate")
 	}

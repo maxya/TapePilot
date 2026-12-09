@@ -166,6 +166,9 @@ func TestProbeRejectsArbitraryProgramsAndArguments(t *testing.T) {
 }
 func TestInstalledGNUtarVersionWithoutDeviceQueries(t *testing.T) {
 	if _, err := os.Stat("/usr/bin/tar"); errors.Is(err, os.ErrNotExist) {
+		if os.Getenv("CI") == "true" {
+			t.Fatal("GNU tar is absent in CI")
+		}
 		t.Skip("GNU tar is absent")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

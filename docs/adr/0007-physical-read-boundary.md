@@ -1,0 +1,7 @@
+# Isolate operator-authorized physical reads
+
+The service continues to start in simulator mode. Real drive inventory, status, motion and record I/O require a separate local CLI invocation. The HTTP service has no route for local hardware arming. An optional administrator-owned physical_read configuration identifies one drive, an expected immutable identity, an approved read profile and a shared host lock directory. Supplying the configuration alone performs no hardware discovery.
+
+The read-only adapter requires a local confirmation of operator authorization and physical write protection. It must independently check protection, identify the character device, verify the recorded host/drive/utility settings and hold a host-visible exclusive lease. A snapshot copies checked records to a private sibling directory on disk with explicit file count, byte and free-space limits. Only a qualified end-of-data observation followed by checked close allows publication at a fresh configured legacy-root path.
+
+This staging step permits independent ordinary-tool inspection and reuses the existing sequential TAR importer. It requires disk space for the entire observed tape and separate space for a requested restore. A profile with unproven record or filemark semantics cannot authorize copying. The HP Ultrium LTO-5 reference profile remains unqualified. A read-only profile supplies no authority to initialize, append or open media for write.

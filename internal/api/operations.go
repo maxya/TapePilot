@@ -6,6 +6,7 @@ import (
 	"github.com/maxya/TapePilot/internal/store"
 	"net/http"
 	"strconv"
+	"time"
 )
 
 // RegisterOperations runs behind the server's admin session and CSRF middleware.
@@ -98,7 +99,17 @@ func RegisterOperations(mux *http.ServeMux, runtime *app.Runtime) {
 			fail(w, r, e)
 			return
 		}
-		reply(w, 200, out)
+		described := make([]scheduleStatus, 0, len(out))
+		now := time.Now().UTC()
+		for _, item := range out {
+			value, err := describeSchedule(r.Context(), runtime, item, now)
+			if err != nil {
+				fail(w, r, err)
+				return
+			}
+			described = append(described, value)
+		}
+		reply(w, 200, described)
 	})
 	mux.HandleFunc("POST /api/v1/schedules", func(w http.ResponseWriter, r *http.Request) {
 		var p store.Schedule
@@ -111,7 +122,12 @@ func RegisterOperations(mux *http.ServeMux, runtime *app.Runtime) {
 			fail(w, r, e)
 			return
 		}
-		reply(w, 201, out)
+		described, e := describeSchedule(r.Context(), runtime, out, time.Now().UTC())
+		if e != nil {
+			fail(w, r, e)
+			return
+		}
+		reply(w, 201, described)
 	})
 	mux.HandleFunc("GET /api/v1/schedules/{id}", func(w http.ResponseWriter, r *http.Request) {
 		out, e := runtime.Store.Schedule(r.Context(), r.PathValue("id"))
@@ -119,7 +135,12 @@ func RegisterOperations(mux *http.ServeMux, runtime *app.Runtime) {
 			fail(w, r, e)
 			return
 		}
-		reply(w, 200, out)
+		described, e := describeSchedule(r.Context(), runtime, out, time.Now().UTC())
+		if e != nil {
+			fail(w, r, e)
+			return
+		}
+		reply(w, 200, described)
 	})
 	mux.HandleFunc("PATCH /api/v1/schedules/{id}", func(w http.ResponseWriter, r *http.Request) {
 		var change struct {
@@ -168,7 +189,12 @@ func RegisterOperations(mux *http.ServeMux, runtime *app.Runtime) {
 			fail(w, r, e)
 			return
 		}
-		reply(w, 200, out)
+		described, e := describeSchedule(r.Context(), runtime, out, time.Now().UTC())
+		if e != nil {
+			fail(w, r, e)
+			return
+		}
+		reply(w, 200, described)
 	})
 	mux.HandleFunc("GET /api/v1/notifications", func(w http.ResponseWriter, r *http.Request) {
 		after, limit, e := operationCursor(r)

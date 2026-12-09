@@ -5,12 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/maxya/TapePilot/internal/config"
+	"github.com/maxya/TapePilot/internal/physicalobs"
 	linux "github.com/maxya/TapePilot/internal/tape/linux"
 	"io"
 	"strconv"
+	"time"
 )
 
 func physicalCommand(ctx context.Context, c config.Settings, args []string, w io.Writer) (err error) {
+	publish := len(args) == 4 && args[0] == "physical-doctor" && args[3] == "--publish"
+	if publish {
+		args = args[:3]
+	}
 	// No device discovery, profile reads or device status queries before consent.
 	if c.PhysicalRead == nil || len(args) < 3 || args[len(args)-2] != "--confirm-read-only" || args[len(args)-1] != "--confirm-write-protected" {
 		return errors.New("requires configured physical_read profile and explicit read-only/write-protection confirmation")
@@ -21,9 +27,24 @@ func physicalCommand(ctx context.Context, c config.Settings, args []string, w io
 		if len(args) != 3 {
 			return errors.New(usage)
 		}
+		if publish {
+			publication, e := physicalobs.AcquirePublication(c.StateDir)
+			if e != nil {
+				return e
+			}
+			defer func() { err = errors.Join(err, publication.Close()) }()
+			if e := physicalobs.Invalidate(c.StateDir); e != nil {
+				return e
+			}
+		}
 		report, e := linux.Doctor(ctx, *c.PhysicalRead, approval)
 		if e != nil {
 			return e
+		}
+		if publish {
+			if e = physicalobs.Publish(c.StateDir, report, time.Now()); e != nil {
+				return e
+			}
 		}
 		return json.NewEncoder(w).Encode(report)
 	case "physical-snapshot":

@@ -1,0 +1,286 @@
+{
+  "schema_version": 1,
+  "profile_id": "hp-ultrium-5-candidate",
+  "synthetic": true,
+  "created_at": "",
+  "identity": {
+    "vendor": "HP",
+    "model": "Ultrium 5-SCSI",
+    "stable_identity": "",
+    "firmware": "",
+    "media_generation": "LTO-5",
+    "cartridge_kind": "RW",
+    "cartridge_reference": "",
+    "blank_origin": "",
+    "hba_identity": "",
+    "hba_firmware": "",
+    "sas_path": "",
+    "kernel_release": "",
+    "distribution": "",
+    "mt_st_version": "",
+    "tar_version": "",
+    "mbuffer_version": "",
+    "sg3_utils_version": "",
+    "runtime_version": "",
+    "nonrewind_device": "",
+    "uid": 0,
+    "gid": 0,
+    "profile": {
+      "block_mode": "variable",
+      "record_bytes": 262144,
+      "min_record_bytes": 0,
+      "max_record_bytes": 0,
+      "data_partitions": 1,
+      "filemark_policy": "single-on-close",
+      "eod_policy": "zero-read-with-gmt-eod",
+      "append_position_policy": "verified-file-and-block-at-eod",
+      "synchronous_close": false,
+      "async_writes_disabled": false,
+      "hardware_compression": false,
+      "software_compression": "none",
+      "encryption": "none"
+    }
+  },
+  "identity_fingerprint": "",
+  "authorization": {
+    "operator": "",
+    "reference": "",
+    "authorized_at": "",
+    "physical_read_authorization_recorded": false,
+    "physical_write_authorization_recorded": false,
+    "sacrificial_media_confirmed": false,
+    "sole_copy_excluded": false,
+    "local_supervision": false
+  },
+  "tests": [
+    {
+      "id": "HW-01",
+      "source": "template",
+      "outcome": "PENDING",
+      "observed_at": "",
+      "assertions": {
+        "stable_drive_identity": false,
+        "nonrewind_node_confirmed": false,
+        "exclusive_mapping": false,
+        "record_limits_observed": false
+      },
+      "evidence": [],
+      "comparisons": [],
+      "trials": [],
+      "notes": "Awaiting separately authorized operator-supervised physical evidence."
+    },
+    {
+      "id": "HW-02",
+      "source": "template",
+      "outcome": "PENDING",
+      "observed_at": "",
+      "assertions": {
+        "write_protection_confirmed": false,
+        "baseline_bytes_match": false,
+        "no_write_open": false
+      },
+      "evidence": [],
+      "comparisons": [],
+      "trials": [],
+      "notes": "Awaiting separately authorized operator-supervised physical evidence."
+    },
+    {
+      "id": "HW-03",
+      "source": "template",
+      "outcome": "PENDING",
+      "observed_at": "",
+      "assertions": {
+        "sacrificial_blank_origin_confirmed": false,
+        "blank_classification_observed": false,
+        "variable_records_observed": false,
+        "single_filemark_close_observed": false,
+        "synchronous_flush_observed": false
+      },
+      "evidence": [],
+      "comparisons": [],
+      "trials": [],
+      "notes": "Awaiting separately authorized operator-supervised physical evidence."
+    },
+    {
+      "id": "HW-04",
+      "source": "template",
+      "outcome": "PENDING",
+      "observed_at": "",
+      "assertions": {
+        "permit_before_open": false,
+        "exact_records_written": false,
+        "close_checked": false,
+        "filemark_eod_observed": false
+      },
+      "evidence": [],
+      "comparisons": [],
+      "trials": [],
+      "notes": "Awaiting separately authorized operator-supervised physical evidence."
+    },
+    {
+      "id": "HW-05",
+      "source": "template",
+      "outcome": "PENDING",
+      "observed_at": "",
+      "assertions": {
+        "fresh_scan_before_each_append": false,
+        "positive_eod_position": false,
+        "two_archives_commits_recovered": false,
+        "earlier_hashes_unchanged": false
+      },
+      "evidence": [],
+      "comparisons": [],
+      "trials": [],
+      "notes": "Awaiting separately authorized operator-supervised physical evidence."
+    },
+    {
+      "id": "HW-06",
+      "source": "template",
+      "outcome": "PENDING",
+      "observed_at": "",
+      "assertions": {
+        "file_payload_hashes_match": false,
+        "catalog_from_readback": false,
+        "full_restore_matches": false,
+        "selective_restore_matches": false
+      },
+      "evidence": [],
+      "comparisons": [],
+      "trials": [],
+      "notes": "Awaiting separately authorized operator-supervised physical evidence."
+    },
+    {
+      "id": "HW-07",
+      "source": "template",
+      "outcome": "PENDING",
+      "observed_at": "",
+      "assertions": {
+        "wrong_identity_refused": false,
+        "write_protect_refused": false,
+        "foreign_media_refused": false,
+        "sealed_revoked_refused": false,
+        "stale_permit_refused": false,
+        "no_writer_open": false
+      },
+      "evidence": [],
+      "comparisons": [],
+      "trials": [],
+      "notes": "Awaiting separately authorized operator-supervised physical evidence."
+    },
+    {
+      "id": "HW-08",
+      "source": "template",
+      "outcome": "PENDING",
+      "observed_at": "",
+      "assertions": {
+        "interrupted_tail_detected": false,
+        "no_auto_retry": false,
+        "append_refused": false,
+        "earlier_archives_match": false
+      },
+      "evidence": [],
+      "comparisons": [],
+      "trials": [],
+      "notes": "Awaiting separately authorized operator-supervised physical evidence."
+    },
+    {
+      "id": "HW-09",
+      "source": "template",
+      "outcome": "PENDING",
+      "observed_at": "",
+      "assertions": {
+        "physical_eom_observed": false,
+        "no_partial_success": false,
+        "no_retry_or_span": false,
+        "tail_quarantined": false
+      },
+      "evidence": [],
+      "comparisons": [],
+      "trials": [],
+      "notes": "Awaiting separately authorized operator-supervised physical evidence."
+    },
+    {
+      "id": "HW-10",
+      "source": "template",
+      "outcome": "PENDING",
+      "observed_at": "",
+      "assertions": {
+        "active_write_restart_recovery_required": false,
+        "no_auto_resume": false,
+        "valid_prefix_recovered": false
+      },
+      "evidence": [],
+      "comparisons": [],
+      "trials": [],
+      "notes": "Awaiting separately authorized operator-supervised physical evidence."
+    },
+    {
+      "id": "HW-11",
+      "source": "template",
+      "outcome": "PENDING",
+      "observed_at": "",
+      "assertions": {
+        "app_binary_absent": false,
+        "sqlite_absent": false,
+        "write_protected_recovery": false,
+        "gnu_tar_extraction": false,
+        "header_commit_chain_match": false,
+        "second_operator_witness": false
+      },
+      "evidence": [],
+      "comparisons": [],
+      "trials": [],
+      "notes": "Awaiting separately authorized operator-supervised physical evidence."
+    },
+    {
+      "id": "HW-12",
+      "source": "template",
+      "outcome": "PENDING",
+      "observed_at": "",
+      "assertions": {
+        "three_baseline_trials": false,
+        "three_application_trials": false,
+        "matching_record_compression_profile": false,
+        "write_readback_measured_separately": false,
+        "cpu_rss_recorded": false
+      },
+      "evidence": [],
+      "comparisons": [],
+      "trials": [],
+      "notes": "Awaiting separately authorized operator-supervised physical evidence."
+    },
+    {
+      "id": "HW-13",
+      "source": "template",
+      "outcome": "PENDING",
+      "observed_at": "",
+      "assertions": {
+        "budgeted_synthetic_dataset": false,
+        "backup_verify_import_restore_success": false,
+        "no_leaks_or_stalls": false,
+        "previous_hashes_intact": false
+      },
+      "evidence": [],
+      "comparisons": [],
+      "trials": [],
+      "notes": "Awaiting separately authorized operator-supervised physical evidence."
+    },
+    {
+      "id": "HW-14",
+      "source": "template",
+      "outcome": "PENDING",
+      "observed_at": "",
+      "assertions": {
+        "actual_compose_profile_tested": false,
+        "nonroot_permissions": false,
+        "explicit_device_mapping": false,
+        "shared_exclusive_lease": false,
+        "reconnect_identity_revalidated": false
+      },
+      "evidence": [],
+      "comparisons": [],
+      "trials": [],
+      "notes": "Awaiting separately authorized operator-supervised physical evidence."
+    }
+  ]
+}

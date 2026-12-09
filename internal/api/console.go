@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -17,17 +18,20 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
 type console struct {
-	r          *app.Runtime
-	svc        app.Services
-	auth       *auth.Auth
-	expensive  chan struct{}
-	streams    chan struct{}
-	exportSlot chan struct{}
-	exports    string
+	r              *app.Runtime
+	svc            app.Services
+	auth           *auth.Auth
+	expensive      chan struct{}
+	streams        chan struct{}
+	exportSlot     chan struct{}
+	emailTestMu    sync.Mutex
+	emailTestAfter time.Time
+	exports        string
 }
 type endpoint func(http.ResponseWriter, *http.Request) (any, error)
 
@@ -42,17 +46,53 @@ func route(m *http.ServeMux, pattern string, status int, fn endpoint) {
 	})
 }
 func NewConsole(r *app.Runtime, svc app.Services) (http.Handler, error) {
+	browser, _, err := NewInterfaces(r, svc)
+	return browser, err
+}
+
+// newMachine creates an authenticated-listener handler for package tests.
+// Servers exposing both interfaces must use NewInterfaces to share all gates.
+func newMachine(r *app.Runtime, svc app.Services) (http.Handler, error) {
+	_, machine, err := NewInterfaces(r, svc)
+	return machine, err
+}
+
+// NewInterfaces shares one console, route mux and resource gates between the
+// browser and dedicated machine API. Wrap machine with the IP and TLS guard.
+func NewInterfaces(r *app.Runtime, svc app.Services) (browser, machine http.Handler, err error) {
+	c, handler, err := operationalRoutes(r, svc)
+	if err != nil {
+		return nil, nil, err
+	}
+	browser, machine = c.interfaces(handler)
+	return browser, machine, nil
+}
+func (c *console) interfaces(handler http.Handler) (http.Handler, http.Handler) {
+	machineMux := http.NewServeMux()
+	RegisterPhysicalObservation(machineMux, c.r.Settings.StateDir)
+	machineMux.Handle("/", handler)
+	machine := http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if !strings.HasPrefix(q.URL.Path, "/api/v1/") || strings.HasPrefix(q.URL.Path, "/api/v1/auth/") || strings.HasSuffix(q.URL.Path, "/stream") {
+			http.NotFound(w, q)
+			return
+		}
+		machineMux.ServeHTTP(w, q)
+	})
+	return c.auth.Wrap(handler), machine
+}
+func operationalRoutes(r *app.Runtime, svc app.Services) (*console, http.Handler, error) {
 	guard, err := auth.New(r.Store, r.Settings.PublicOrigin)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	c := &console{r: r, svc: svc, auth: guard, expensive: make(chan struct{}, 2), streams: make(chan struct{}, 8), exportSlot: make(chan struct{}, 1), exports: filepath.Join(r.Settings.StateDir, "exports")}
 	if err = os.MkdirAll(c.exports, 0700); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	m := http.NewServeMux()
 	m.Handle("GET /api/v1/health", Handler())
 	route(m, "GET /api/v1/system/info", 200, c.info)
+	route(m, "GET /api/v1/dashboard", 200, c.dashboard)
 	route(m, "GET /api/v1/system/doctor", 200, func(_ http.ResponseWriter, q *http.Request) (any, error) {
 		return doctor.Inspect(q.Context(), r.Settings), nil
 	})
@@ -64,15 +104,14 @@ func NewConsole(r *app.Runtime, svc app.Services) (http.Handler, error) {
 	}
 	route(m, "GET /api/v1/sources", 200, c.sources)
 	route(m, "GET /api/v1/sources/{id}/children", 200, c.children)
-	route(m, "GET /api/v1/volumes", 200, func(_ http.ResponseWriter, q *http.Request) (any, error) {
-		return r.Store.ListVolumes(q.Context(), 500)
-	})
+	route(m, "GET /api/v1/volumes", 200, c.volumes)
 	route(m, "GET /api/v1/volumes/{id}", 200, func(_ http.ResponseWriter, q *http.Request) (any, error) {
 		return r.Store.GetVolume(q.Context(), q.PathValue("id"))
 	})
-	for _, op := range []string{"import", "verify", "seal"} {
+	for _, op := range []string{"import", "verify"} {
 		route(m, "POST /api/v1/volumes/{id}/"+op, 202, c.volumeAction)
 	}
+	route(m, "POST /api/v1/volumes/{id}/seal", 200, c.volumeAction)
 	route(m, "GET /api/v1/archives", 200, c.archives)
 	route(m, "GET /api/v1/archives/{id}", 200, func(_ http.ResponseWriter, q *http.Request) (any, error) {
 		return r.Store.GetArchive(q.Context(), q.PathValue("id"))
@@ -82,10 +121,11 @@ func NewConsole(r *app.Runtime, svc app.Services) (http.Handler, error) {
 	m.HandleFunc("GET /api/v1/volumes/{id}/recovery-descriptor", c.descriptor)
 	route(m, "POST /api/v1/exports", 201, c.export)
 	m.HandleFunc("GET /api/v1/exports/{id}", c.download)
+	route(m, "POST /api/v1/system/email/test", 200, c.testSMTP)
 	c.jobRoutes(m)
 	c.inventoryRoutes(m)
 	RegisterOperations(m, r)
-	return guard.Wrap(m), nil
+	return c, m, nil
 }
 func keys(m map[string]string) []string {
 	a := make([]string, 0, len(m))
@@ -96,7 +136,7 @@ func keys(m map[string]string) []string {
 	return a
 }
 func (c *console) info(_ http.ResponseWriter, q *http.Request) (any, error) {
-	return map[string]any{"mode": "simulator", "physical_writes_enabled": false, "qualified_profiles": 0, "restore_roots": keys(c.r.Settings.RestoreRoots), "legacy_roots": keys(c.r.Settings.LegacyRoots)}, nil
+	return map[string]any{"mode": "simulator", "physical_writes_enabled": false, "qualified_profiles": 0, "restore_roots": keys(c.r.Settings.RestoreRoots), "legacy_roots": keys(c.r.Settings.LegacyRoots), "email": emailSettings(c.r.Settings.SMTP)}, nil
 }
 func (c *console) sources(_ http.ResponseWriter, q *http.Request) (any, error) {
 	rows := []map[string]string{}
@@ -122,10 +162,18 @@ func (c *console) drives(_ http.ResponseWriter, q *http.Request) (any, error) {
 	switch {
 	case err == nil:
 		s, e := l.Status(q.Context())
-		if e = errors.Join(e, l.Close()); e != nil {
+		observation, obsErr := l.Observe(q.Context())
+		if e = errors.Join(e, obsErr, l.Close()); e != nil {
 			return nil, e
 		}
 		row["status"] = "loaded"
+		row["profile"] = observation.Profile
+		row["observed_at"] = observation.ObservedAt
+		row["generation"] = s.Generation
+		row["write_authorization"] = "job_permit_required"
+		if s.WriteProtected || s.Uncertain {
+			row["write_authorization"] = "blocked"
+		}
 		row["cartridge_id"] = s.CartridgeID
 		row["capacity_bytes"] = s.CapacityBytes
 		row["used_bytes"] = s.UsedBytes
@@ -266,12 +314,17 @@ func (c *console) members(w http.ResponseWriter, q *http.Request) (any, error) {
 	return rows, e
 }
 func (c *console) descriptor(w http.ResponseWriter, q *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	if e := c.r.Store.WriteDescriptor(q.Context(), q.PathValue("id"), w); e != nil {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Minute))
+	var buf bytes.Buffer
+	if e := c.r.Store.WriteDescriptor(q.Context(), q.PathValue("id"), &buf); e != nil {
 		fail(w, q, e)
+		return
 	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(buf.Bytes())
 }
 func (c *console) export(w http.ResponseWriter, q *http.Request) (any, error) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Minute))
 	var req struct {
 		Kind   string `json:"kind"`
 		Volume string `json:"volume_id"`
@@ -313,6 +366,7 @@ func (c *console) export(w http.ResponseWriter, q *http.Request) (any, error) {
 	return c.r.Store.CreateExport(q.Context(), c.exports, req.Kind, req.Volume, 15*time.Minute)
 }
 func (c *console) download(w http.ResponseWriter, q *http.Request) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Minute))
 	f, e, err := c.r.Store.OpenExport(q.Context(), c.exports, q.PathValue("id"))
 	if err != nil {
 		fail(w, q, err)

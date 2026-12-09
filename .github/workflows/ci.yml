@@ -36,8 +36,21 @@ jobs:
       - name: Exercise the two-service deployment and independent TAR recovery
         run: |
           python3 scripts/test-compose-lifecycle.py
+          python3 scripts/test-lan-compose.py
           python3 scripts/test-independent-recovery.py
       - name: Build and exercise the native simulator
         run: |
           make native native-check
           python3 scripts/test-native-lifecycle.py
+      - name: Generate container SBOMs and advisory scan reports (visibility only while vendor OS fixes are pending)
+        if: always()
+        run: |
+          if command -v syft >/dev/null 2>&1 && command -v grype >/dev/null 2>&1; then
+            docker compose build backend web
+            make image-inventory IMAGE=tapepilot-backend REPORT_DIR="$RUNNER_TEMP/scan-backend"
+            make image-inventory IMAGE=tapepilot-web REPORT_DIR="$RUNNER_TEMP/scan-web"
+            make image-scan REPORT_DIR="$RUNNER_TEMP/scan-backend" || echo "Backend image advisories remain open (see docs/runbooks/image-advisories.md)"
+            make image-scan REPORT_DIR="$RUNNER_TEMP/scan-web" || echo "Web image advisories remain open (see docs/runbooks/image-advisories.md)"
+          else
+            echo "syft/grype not installed on runner; skipping local container advisory report"
+          fi

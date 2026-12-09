@@ -1,0 +1,36 @@
+# Local images, isolation and image inventory
+
+The default Compose stack has one backend and one static web service. Run `docker compose up --build` and open the configured loopback public origin (set `TAPEPILOT_PORT` to override the default loopback port `8787`). The web nginx proxy applies edge per-client rate limiting on `/api/v1/auth/` in addition to the backend's header-agnostic guard. The private backend listens on 8788 and is not published. Health performs no tape motion. Both services run without root, capabilities or writable root filesystems. Sources require explicit read-only mounts. Restore and state data use separate writable locations. Stop only the project started for testing and retain its state volume for restart checks.
+
+The backend uses a digest-pinned Debian runtime and pinned GNU tar, mbuffer, mt-st, lsscsi and CA certificate packages. Go modules download and verify in a cacheable layer before application sources are copied. The web runtime uses the official slim nginx image with pinned security updates, removing surplus modules and client utilities. Package inventory and image digests are captured with each SBOM. The build context excludes node_modules, generated frontend/native assets, private environment files and runtime state.
+
+`make compose-readonly-check` validates the read-only overlay using invented device and directory names. It never starts that overlay or checks a host device. deploy/compose.readonly.yaml requires the operator-selected non-rewinding node, numeric tape GID, shared lock directory and read-only source root. Its device cgroup mapping grants read permission only. No SCSI generic node is mapped. Device mapping alone authorizes no application operation. Profile identity, kernel behavior, write protection, exclusive lease and operator qualification still apply. Docker Desktop and arbitrary production cartridges have no qualification claim.
+
+Generate an inventory from an already built local image with `make image-inventory IMAGE=tapepilot-p5-deploy-backend:latest REPORT_DIR=/tmp/tapepilot-backend-report`. The script saves the image archive and scans it in a pinned Syft container. It produces image-inspect.json, sbom.syft.json and sbom.spdx.json. The scanner has no network, Docker socket, device mapping or capabilities. Its root filesystem is read-only and its user matches the report owner. Scratch files are confined to a private temporary cache. Go function symbols are captured for more precise advisory matching. Source/catalog files and credentials are not mounted.
+
+The exact scanner images are pinned in scripts/image-inventory.sh and scripts/image-scan.sh. Pull those references explicitly before offline inventory. The Grype script uses a separate advisory update step that mounts only a private cache with no image, SBOM, application state or credentials. It then scans the local SBOM with network disabled. The update's temporary files use that cache because current advisory archives exceed small tmpfs limits. Memory stays bounded at 4 GiB. Set TAPEPILOT_GRYPE_CACHE_DIR to reuse a populated private advisory cache across image reports.
+
+`make image-scan REPORT_DIR=/tmp/tapepilot-backend-report` writes vulnerabilities.json and exits nonzero on High or Critical findings. An executed scan with findings remains a failing security check. Inventory generation, exact package matching, fixed-version availability and actual runtime reachability are separate evidence. No ignore list is installed. Release review must resolve reachable findings and document remaining vendor advisories accurately.
+
+The initial full nginx runtime scan reported 24 Critical and 119 High matches. Switching to the official slim runtime and applying the available pinned Alpine fixes removed those fixable matches. The slim web scan retains zero Critical and ten High generic CPE matches covering five unique advisories in libcrypto3/libssl3 3.5.9-r1. Grype offers no fixed version for these residuals. The latest Debian 12 backend re-audit (2026-11-25, see [image advisories](image-advisories.md)) reports two Critical and 58 High matches (down from 62 High in the initial P5 scan), none with a fixed Debian 12 version in the scan database. These remain open security review items.
+
+An isolated Debian 13 candidate used tar 1.35+dfsg-3.1, mbuffer 20241007+ds1-1, mt-st 1.8-2, lsscsi 0.32-2 and ca-certificates 20250419+deb13u1. Exact GNU tar/mbuffer records and all managed media/recovery tests passed as a non-root user with no network or hardware mappings. Its scan reported zero Critical and 81 High matches, with 13 exact-direct and 68 exact-indirect matches, covering 24 unique advisories. All 81 have no fixed distro version in the scan database. The combined High/Critical count increased from 64 to 81, so the supported pinned Debian 12 runtime was retained. Physical utility compatibility remains unqualified for both candidates.
+
+Both Debian 12 Critical matches refer to glibc CVE-2026-5450. Debian classifies the Bookworm issue as minor/no-dsa and records a fix in Trixie. That vendor classification supplies context for triage while both scanner matches remain visible. No runtime reachability claim or suppression is applied. [Debian vendor tracker](https://security-tracker.debian.org/tracker/CVE-2026-5450)
+
+Generate reports for the current image IDs with `make image-inventory` and `make image-scan` before release. Each report directory contains image-inspect.json, sbom.syft.json, sbom.spdx.json and vulnerabilities.json. Scan commands exited 2 on the residual findings. The official Syft and Grype configuration and source evidence explain symbol-aware Go matching and offline analysis. [Syft configuration](https://oss.anchore.com/docs/reference/syft/configuration/), [Go cataloging](https://oss.anchore.com/docs/capabilities/go/)
+
+The [runtime advisory assessment](image-advisories.md) records utility linkage and default configuration exposure by advisory group. Remaining possible glibc and libacl paths require particular attention before distribution.
+
+See the [LAN API runbook](lan-api.md) for the direct HTTPS listener, client credentials and operator-published physical observations.
+
+## Mount backup sources and restore output
+
+The optional `deploy/compose.storage.yaml` overlay uses the same host layout and simulator configuration as the native service. Provision an existing trusted source at `/srv/tapepilot/sources/nas` and a separate, private, writable directory at `/srv/tapepilot/restores` for the backend UID. Keep both outside the database directory and resolve any host aliases before mounting. The web container receives neither directory. The named volume retains the catalog and simulator library.
+
+```sh
+docker compose -f compose.yaml -f deploy/compose.storage.yaml config --quiet
+docker compose -f compose.yaml -f deploy/compose.storage.yaml up -d --build --wait
+```
+
+The console and REST API address these roots as `nas` and `recovered`. With the LAN configuration environment already exported, use `python3 scripts/compose-lan.py -f deploy/compose.storage.yaml up -d --build --wait`. For custom locations or limits, adapt a local copy of the storage overlay and configuration together. Keep source mounts read-only, restore mounts private, and the selected host paths disjoint. The storage overlay requires no device mapping.

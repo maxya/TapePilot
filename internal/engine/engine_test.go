@@ -254,6 +254,7 @@ func TestInitializationNeedsJobAndGenerationBoundLocalAuthority(t *testing.T) {
 func TestBackupFaultMilestonesNeverPublish(t *testing.T) {
 	for _, phase := range []string{"before_intent", "after_intent", "before_data_open", "after_data_open", "after_data_close", "before_commit", "before_commit_open", "after_commit_open", "after_commit_close", "before_readback", "before_publish"} {
 		t.Run(phase, func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t)
 			f.initialize(t)
 			j := f.backup(t)
@@ -283,6 +284,21 @@ func TestBackupFaultMilestonesNeverPublish(t *testing.T) {
 				v, err := f.store.GetVolume(ctx, f.volumeID)
 				if err != nil || v.State != domain.Quarantined {
 					t.Fatal(v, err)
+				}
+			}
+			if phase == "before_readback" || phase == "before_publish" {
+				lease, err := f.drive.Acquire(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lease.Close()
+				scanned, err := volume.Scan(ctx, lease, volume.Visitor{})
+				if err != nil || scanned.Pairs != 1 {
+					t.Fatalf("expected 1 intact committed pair on read-only scan, got %+v err=%v", scanned, err)
+				}
+				archives, err := f.store.ListArchives(ctx, store.ArchiveQuery{Limit: 10})
+				if err != nil || len(archives) != 0 {
+					t.Fatalf("expected 0 prematurely published archives, got %d err=%v", len(archives), err)
 				}
 			}
 		})

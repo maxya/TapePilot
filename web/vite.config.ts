@@ -11,6 +11,19 @@ export default defineConfig({
   plugins: [
     sveltekit({
       adapter: adapter(),
+      csp: {
+        mode: "hash",
+        directives: {
+          "default-src": ["self"],
+          "script-src": ["self"],
+          "style-src": ["self", "unsafe-inline"],
+          "img-src": ["self", "data:"],
+          "connect-src": ["self"],
+          "form-action": ["self"],
+          "base-uri": ["none"],
+          "object-src": ["none"],
+        },
+      },
       ...(version ? { version: { name: version } } : {}),
     }),
   ],

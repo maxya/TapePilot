@@ -8,14 +8,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"golang.org/x/sys/unix"
 	"io"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/maxya/TapePilot/internal/hostfile"
 )
 
 var ErrApproval = errors.New("PHYSICAL_READ_APPROVAL_REQUIRED")
@@ -111,36 +110,16 @@ func (p ReadProfile) Fingerprint() (string, error) {
 }
 func LoadProfile(path string) (ReadProfile, error) {
 	var p ReadProfile
-	if !regularPath(path) {
-		return p, ErrProfile
+	raw, err := hostfile.Read(path, 0022, 16384)
+	if err != nil {
+		return p, errors.Join(ErrProfile, err)
 	}
-	fd, e := unix.Open(path, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if e != nil {
-		return p, e
-	}
-	pinned := os.NewFile(uintptr(fd), "read-profile")
-	defer pinned.Close()
-	info, e := pinned.Stat()
-	if e != nil {
-		return p, e
-	}
-	if !info.Mode().IsRegular() || info.Size() > 16384 || info.Mode().Perm()&0022 != 0 {
-		return p, ErrProfile
-	}
-	file, e := os.Open(fmt.Sprintf("/proc/self/fd/%d", fd))
-	if e != nil {
-		return p, e
-	}
-	defer file.Close()
-	raw, e := io.ReadAll(io.LimitReader(file, 16385))
-	if e != nil {
-		return p, e
-	}
-	if e = strict(raw, &p); e != nil {
-		return p, e
+	if err = strict(raw, &p); err != nil {
+		return p, err
 	}
 	return p, p.Validate()
 }
+
 func strict(raw []byte, dest any) error {
 	if len(raw) > 16384 || !utf8.Valid(raw) {
 		return ErrProfile

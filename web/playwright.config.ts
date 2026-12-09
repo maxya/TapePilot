@@ -16,7 +16,7 @@ export default defineConfig({
     baseURL: "http://127.0.0.1:18789",
     actionTimeout: 15000,
     viewport: { width: 1280, height: 900 },
-    trace: "off",
+    trace: "retain-on-failure",
     video: "off",
     screenshot: "only-on-failure",
     launchOptions: {
@@ -27,5 +27,5 @@ export default defineConfig({
           : undefined,
     },
   },
-  outputDir: "/tmp/tapepilot-playwright-results",
+  outputDir: "./test-results",
 });
