@@ -92,7 +92,12 @@ func fixtureRestore(t *testing.T, legacyMode bool) *fixture {
 		if err = os.Mkdir(legacyDir, 0700); err != nil {
 			t.Fatal(err)
 		}
-		command := exec.Command("/usr/bin/tar", "--create", "--format=pax", "--file="+filepath.Join(legacyDir, "000000.tar"), "--directory="+src, ".")
+		// Store normal.txt as the data member first. Its hardlink sorts earlier
+		// by name, so publishing catalog members in path order breaks restore.
+		command := exec.Command("/usr/bin/tar", "--create", "--format=pax", "--no-recursion",
+			"--file="+filepath.Join(legacyDir, "000000.tar"), "--directory="+src, "--",
+			".", "./data", "./data/normal.txt", "./data/hardlink", "./data/symlink",
+			"./data/line\nbreak.txt", "./data/-leading.txt", "./data/猫.txt")
 		if output, err := command.CombinedOutput(); err != nil {
 			t.Fatal(err, string(output))
 		}
@@ -240,6 +245,14 @@ func TestLegacyObservedRestoreAndConfirmation(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(f.root, "output", "legacy", "data", "normal.txt"))
 	if err != nil || string(data) != "payload:normal.txt" {
 		t.Fatal(err)
+	}
+	target, err := os.Stat(filepath.Join(f.root, "output", "legacy", "data", "normal.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := os.Stat(filepath.Join(f.root, "output", "legacy", "data", "hardlink"))
+	if err != nil || !os.SameFile(target, link) {
+		t.Fatal("legacy restore did not preserve the hardlink", err)
 	}
 	archive, err := f.s.GetArchive(ctx, f.archiveID)
 	if err != nil || archive.Integrity != domain.Observed {

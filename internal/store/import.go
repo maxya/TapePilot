@@ -213,7 +213,7 @@ func (s *Store) PublishImportedArchive(ctx context.Context, job, attempt string,
 			if err = insertArchive(ctx, tx, a); err != nil {
 				return err
 			}
-			if _, err = tx.ExecContext(ctx, "INSERT INTO members(archive_id,path,raw_path,parent_path,type,size,mtime,mode,link_target) SELECT ?,path,raw_path,parent_path,type,size,mtime,mode,link_target FROM staged_members WHERE attempt_id=?", a.ID, attempt); err != nil {
+			if _, err = tx.ExecContext(ctx, publishStagedMembersSQL, a.ID, attempt); err != nil {
 				return err
 			}
 		} else {

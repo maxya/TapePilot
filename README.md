@@ -4,9 +4,11 @@ TapePilot is a Linux tape backup manager with a browser console and a local SQLi
 
 ![TapePilot simulator dashboard showing a verified synthetic archive and its loaded cartridge](docs/images/simulator-dashboard.png)
 
+[See more usage examples in the TapePilot user guide.](docs/guide/README.md)
+
 ## Start with the simulator
 
-Follow the [console quickstart](docs/runbooks/web-console.md) to create the local administrator and start Docker Compose. The default console listens at `http://127.0.0.1:8787`. For a backup exercise with sample data, follow the [simulator CLI walkthrough](docs/runbooks/simulator-cli.md). For recovery with GNU tar and SHA-256, use the [independent recovery guide](docs/runbooks/simulator-recovery.md).
+Follow the [Compose quickstart](docs/guide/getting-started.md#run-with-docker-compose) to create the local administrator and start Docker Compose. The default console listens at `http://127.0.0.1:8787`. For a backup exercise with sample data, follow the [simulator CLI walkthrough](docs/runbooks/simulator-cli.md). For recovery with GNU tar and SHA-256, use the [independent recovery guide](docs/runbooks/simulator-recovery.md).
 
 Physical drives have no qualified write profile. Keep independent copies of your data while evaluating TapePilot. [Hardware qualification status](docs/hardware/README.md)
 

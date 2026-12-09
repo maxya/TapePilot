@@ -156,6 +156,12 @@ type Member struct {
 	LinkTarget string `json:"link_target"`
 }
 
+// Staging inserts follow TAR header order. Preserve that order in member IDs
+// so restore can check that each hardlink refers to an earlier header.
+const publishStagedMembersSQL = `INSERT INTO members(archive_id,path,raw_path,parent_path,type,size,mtime,mode,link_target)
+	SELECT ?,path,raw_path,parent_path,type,size,mtime,mode,link_target
+	FROM staged_members WHERE attempt_id=? ORDER BY rowid`
+
 func (s *Store) StageMembers(ctx context.Context, attempt string, members []Member) error {
 	if _, err := uuid.Parse(attempt); err != nil {
 		return err
@@ -282,7 +288,7 @@ func (s *Store) PublishArchive(ctx context.Context, attempt string, a Archive, v
 		if err := insertVerification(ctx, tx, v); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO members(archive_id,path,raw_path,parent_path,type,size,mtime,mode,link_target) SELECT ?,path,raw_path,parent_path,type,size,mtime,mode,link_target FROM staged_members WHERE attempt_id=?", a.ID, attempt); err != nil {
+		if _, err := tx.ExecContext(ctx, publishStagedMembersSQL, a.ID, attempt); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM staged_members WHERE attempt_id=?", attempt); err != nil {
