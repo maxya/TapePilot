@@ -23,7 +23,9 @@ export default defineConfig({
       executablePath:
         browser === "chromium"
           ? process.env.TAPEPILOT_BROWSER_EXECUTABLE ||
-            (existsSync("/sbin/chromium") ? "/sbin/chromium" : undefined)
+            (!process.env.CI && existsSync("/sbin/chromium")
+              ? "/sbin/chromium"
+              : undefined)
           : undefined,
     },
   },

@@ -1,56 +1,238 @@
 name: TapePilot simulator verification
-on: [push, pull_request]
+
+on: [push, pull_request, workflow_dispatch]
+
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  validate:
+  go-tests:
+    name: Go / ${{ matrix.suite }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [test, race]
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@0a12ed9d6a96ab950c8f026ed9f722fe0da7ef32 # v5.0.2
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version-file: .node-version
-      - name: Extract mbuffer for simulator tests
+      - name: Prepare mbuffer for exact-record tests
         working-directory: ${{ runner.temp }}
         run: |
+          sudo apt-get update -qq
           apt-get download mbuffer
-          mkdir mbuffer-test
           dpkg-deb -x mbuffer_*.deb mbuffer-test
+          "$RUNNER_TEMP/mbuffer-test/usr/bin/mbuffer" --version
           echo "TAPEPILOT_TEST_MBUFFER=$RUNNER_TEMP/mbuffer-test/usr/bin/mbuffer" >> "$GITHUB_ENV"
-      - run: make install test test-race lint build compose-check
-      - run: cd web && npm audit --audit-level=high
+      - if: matrix.suite == 'test'
+        run: go test ./...
+      - if: matrix.suite == 'race'
+        run: make test-race
+
+  go-build:
+    name: Go / format, vet and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: test -z "$(gofmt -l cmd internal tests)"
+      - run: go vet ./...
+      - run: go build -o bin/tapepilot ./cmd/tapepilot
+
+  web:
+    name: Web / checks, tests and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: make install
+      - working-directory: web
+        run: |
+          npm run check
+          npm run lint
+          npm test
+          npm run build
+
+  dependencies:
+    name: Dependency audits
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web audit --audit-level=high
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
-      - name: Validate opt-in deployment configuration without a device
-        run: make compose-readonly-check
-      - name: Exercise browser workflows against the simulator
+
+  browser:
+    name: Browser / ${{ matrix.browser }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: make install
+      - name: Install the selected browser and Ubuntu libraries
         working-directory: web
+        env:
+          BROWSER: ${{ matrix.browser }}
+        run: npx --no-install playwright install --with-deps "$BROWSER"
+      - name: Compile the simulator fixture before the timed browser suite
         run: |
-          npx --no-install playwright install --with-deps chromium
-          npm run test:e2e
-      - name: Exercise the two-service deployment and independent TAR recovery
+          echo "GOCACHE=$(go env GOCACHE)" >> "$GITHUB_ENV"
+          go test -run '^$' ./cmd/tapepilot
+      - run: make test-e2e
+        env:
+          TAPEPILOT_TEST_BROWSER: ${{ matrix.browser }}
+
+  native:
+    name: Native package, systemd unit and lifecycle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: scripts/package-local.sh
+      - run: make native-check
+      - run: python3 scripts/test-native-lifecycle.py
+
+  compose:
+    name: Compose configuration and simulator lifecycles
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: make compose-check compose-readonly-check
+      - run: python3 scripts/test-compose-lifecycle.py
+      - run: python3 scripts/test-lan-compose.py
+
+  recovery:
+    name: Independent GNU tar recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go build -o bin/tapepilot ./cmd/tapepilot
+      - run: python3 scripts/test-independent-recovery.py
+
+  images:
+    name: Image inventory and advisories / ${{ matrix.service }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [backend, web]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image and generate its SBOM
+        env:
+          SERVICE: ${{ matrix.service }}
         run: |
-          python3 scripts/test-compose-lifecycle.py
-          python3 scripts/test-lan-compose.py
-          python3 scripts/test-independent-recovery.py
-      - name: Build and exercise the native simulator
+          source scripts/scanner-images.env
+          docker pull "$SYFT_IMAGE"
+          docker pull "$GRYPE_IMAGE"
+          docker compose -p tapepilot build "$SERVICE"
+          make image-inventory IMAGE="tapepilot-$SERVICE" REPORT_DIR="$RUNNER_TEMP/report"
+      - name: Scan image and summarize open advisories
         run: |
-          make native native-check
-          python3 scripts/test-native-lifecycle.py
-      - name: Generate container SBOMs and advisory scan reports (visibility only while vendor OS fixes are pending)
-        if: always()
-        run: |
-          if command -v syft >/dev/null 2>&1 && command -v grype >/dev/null 2>&1; then
-            docker compose build backend web
-            make image-inventory IMAGE=tapepilot-backend REPORT_DIR="$RUNNER_TEMP/scan-backend"
-            make image-inventory IMAGE=tapepilot-web REPORT_DIR="$RUNNER_TEMP/scan-web"
-            make image-scan REPORT_DIR="$RUNNER_TEMP/scan-backend" || echo "Backend image advisories remain open (see docs/runbooks/image-advisories.md)"
-            make image-scan REPORT_DIR="$RUNNER_TEMP/scan-web" || echo "Web image advisories remain open (see docs/runbooks/image-advisories.md)"
-          else
-            echo "syft/grype not installed on runner; skipping local container advisory report"
+          status=0
+          scripts/image-scan.sh "$RUNNER_TEMP/report" || status=$?
+          if [[ "$status" != 0 && "$status" != 2 ]]; then exit "$status"; fi
+          jq -er '.matches | group_by(.vulnerability.severity) |
+            map("\(.[0].vulnerability.severity): \(length)") |
+            "Image vulnerability matches: " + (join(", ") | if . == "" then "none" else . end)' \
+            "$RUNNER_TEMP/report/vulnerabilities.json" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$status" == 2 ]]; then
+            echo "::warning::High or critical image findings remain open for release review."
           fi
+      - name: Keep image SBOM and advisory report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-report-${{ matrix.service }}
+          path: |
+            ${{ runner.temp }}/report/sbom.spdx.json
+            ${{ runner.temp }}/report/vulnerabilities.json
+          if-no-files-found: error
+          retention-days: 7
+
+  validate:
+    needs: [go-tests, go-build, web, dependencies, browser, native, compose, recovery, images]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every verification job to succeed
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.[]; .result == "success")' <<< "$JOBS"

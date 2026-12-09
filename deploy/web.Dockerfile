@@ -8,7 +8,7 @@ ARG SOURCE_DATE_EPOCH=0
 RUN SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" npm run build
 FROM nginx:1.31.3-alpine-slim@sha256:45b82ed5f285b90d63df07ba70430fdd8f25624b416617d9e6dc93412b2006dc
 RUN apk add --no-cache --upgrade \
-    libcrypto3=3.5.9-r1 libssl3=3.5.9-r1 \
+    libcrypto3=3.5.10-r0 libssl3=3.5.10-r0 \
     musl=1.2.6-r3 musl-utils=1.2.6-r3 \
     pcre2=10.49-r0 zlib=1.4-r0
 COPY deploy/nginx.conf /etc/nginx/nginx.conf

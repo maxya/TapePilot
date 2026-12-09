@@ -297,7 +297,10 @@ test.describe.serial("real simulator console", () => {
       page.getByRole("cell", { name: "example.txt", exact: true }),
     ).toBeVisible();
     await page
-      .getByRole("button", { name: "Open archive", exact: true })
+      .getByRole("button", {
+        name: "Open archive for example.txt",
+        exact: true,
+      })
       .click();
     await page.getByLabel("Restore the full archive").uncheck();
     await page.getByLabel("Select example.txt", { exact: true }).check();
