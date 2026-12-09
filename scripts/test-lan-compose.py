@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Exercise the optional TLS API using two isolated synthetic Docker clients."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import importlib.util
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -79,24 +79,40 @@ def free_port():
         return probe.getsockname()[1]
 
 
-def exercise(directory):
+def start_peer(network, client_input, cleanup):
+    peer = subprocess.check_output(
+        ["docker", "run", "-d", "--network", network, "--read-only", "--cap-drop", "ALL",
+         "--security-opt", "no-new-privileges:true", "--user", f"{os.getuid()}:{os.getgid()}",
+         "--memory", "128m", "--pids-limit", "32",
+         "--mount", f"type=bind,src={client_input},dst=/input,readonly",
+         CLIENT_IMAGE, "sleep", "infinity"], text=True).strip()
+    cleanup.callback(subprocess.run, ["docker", "rm", "-f", peer], check=True, stdout=subprocess.DEVNULL)
+    return peer
+
+
+def exercise(directory, cleanup):
     token = secrets.token_urlsafe(32)
     network = "tapepilot-api-check-" + uuid4().hex[:12]
     project = "tapepilot-api-" + uuid4().hex[:12]
     subprocess.run(["docker", "network", "create", network], check=True, stdout=subprocess.DEVNULL)
+    cleanup.callback(subprocess.run, ["docker", "network", "rm", network], check=True, stdout=subprocess.DEVNULL)
+    client_input = directory / "client"
+    client_input.mkdir(mode=0o700)
+    allowed = start_peer(network, client_input, cleanup)
+    denied = start_peer(network, client_input, cleanup)
     environment = {**os.environ, **configuration(directory), "TAPEPILOT_PORT": str(free_port()),
                    "TAPEPILOT_LAN_PORT": str(free_port())}
     started = False
     try:
-        info = json.loads(subprocess.check_output(["docker", "network", "inspect", network]))[0]
-        subnet = ipaddress.ip_network(info["IPAM"]["Config"][0]["Subnet"])
-        backend, allowed, denied = [str(subnet.network_address + offset) for offset in (2, 10, 11)]
+        peers = json.loads(subprocess.check_output(["docker", "inspect", allowed, denied]))
+        allowed_ip, denied_ip = [peer["NetworkSettings"]["Networks"][network]["IPAddress"] for peer in peers]
+        assert allowed_ip and denied_ip and allowed_ip != denied_ip
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                         "-subj", "/CN=backend", "-addext", "subjectAltName=DNS:backend",
                         "-keyout", environment["TAPEPILOT_LAN_KEY"], "-out", environment["TAPEPILOT_LAN_CERT"]],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         settings = json.loads(Path(environment["TAPEPILOT_LAN_CONFIG"]).read_text())
-        settings.update(allowed_client_ip=allowed, token_sha256=hashlib.sha256(token.encode()).hexdigest())
+        settings.update(allowed_client_ip=allowed_ip, token_sha256=hashlib.sha256(token.encode()).hexdigest())
         Path(environment["TAPEPILOT_LAN_CONFIG"]).write_text(json.dumps(settings))
         launcher.validate_environment(environment)
         fixture = directory / "fixture"
@@ -115,7 +131,6 @@ def exercise(directory):
         runtime.chmod(0o600)
         extra = directory / "test.json"
         extra.write_text(json.dumps({"services": {"backend": {"user": f"{os.getuid()}:{os.getgid()}",
-                          "networks": {"private": {}, "api": {"ipv4_address": backend}},
                           "volumes": [f"{fixture}/state:/var/lib/tapepilot",
                                       f"{fixture}/source:/sources/sample:ro", f"{fixture}/restored:/restore/out",
                                       f"{runtime}:/etc/tapepilot/config.yaml:ro"]}},
@@ -140,8 +155,6 @@ def exercise(directory):
         for mount in container["Mounts"]:
             if mount["Destination"].startswith("/etc/tapepilot/lan"):
                 assert mount["RW"] is False
-        client_input = directory / "client"
-        client_input.mkdir(mode=0o700)
         (client_input / "server.crt").write_bytes(Path(environment["TAPEPILOT_LAN_CERT"]).read_bytes())
         client_script = client_input / "client.js"
         client_script.write_text("""const fs = require('node:fs');
@@ -164,11 +177,7 @@ call.end(data);
         def request(client, bearer, route, body=None):
             (client_input / "request.json").write_text(json.dumps({"token": bearer, "route": route,
                 **({"body": body, "idempotency_key": str(uuid4())} if body is not None else {})}))
-            result = subprocess.check_output(["docker", "run", "--rm", "--network", network, "--ip", client,
-                         "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
-                         "--user", f"{os.getuid()}:{os.getgid()}", "--memory", "128m", "--pids-limit", "32",
-                         "--mount", f"type=bind,src={client_input},dst=/input,readonly", CLIENT_IMAGE,
-                         "node", "/input/client.js"], text=True)
+            result = subprocess.check_output(["docker", "exec", client, "node", "/input/client.js"], text=True)
             return json.loads(result)
         assert request(allowed, token, "health")["status"] == 200
         assert request(allowed, token, "system/info")["status"] == 200
@@ -223,7 +232,6 @@ call.end(data);
             subprocess.run(["docker", "compose", "-p", project, "-f", str(REPO / "compose.yaml"),
                             "-f", str(REPO / "deploy/compose.lan.yaml"), "-f", str(directory / "test.json"),
                             "down", "--volumes"], env=environment, cwd=REPO, check=True)
-        subprocess.run(["docker", "network", "rm", network], check=True, stdout=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":
@@ -236,4 +244,5 @@ if __name__ == "__main__":
         directory = Path(temporary)
         configuration_checks(directory)
         if not args.config_only:
-            exercise(directory)
+            with ExitStack() as cleanup:
+                exercise(directory, cleanup)

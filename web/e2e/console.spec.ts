@@ -151,6 +151,31 @@ async function nav(page: import("@playwright/test").Page, name: string) {
     .getByRole("button", { name, exact: true })
     .click();
 }
+async function insertCartridge(
+  page: import("@playwright/test").Page,
+  id: string,
+) {
+  // Reading drive status briefly owns the simulator lease.
+  await expect(
+    page.getByRole("button", { name: "Refresh data", exact: true }),
+  ).toBeEnabled();
+  await page.getByLabel("Cartridge ID", { exact: true }).fill(id);
+  const inserted = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === "/api/v1/drives/simulator/insert",
+  );
+  await page
+    .getByRole("button", { name: "Insert cartridge", exact: true })
+    .click();
+  expect((await inserted).status()).toBe(200);
+  await expect(
+    page.getByText("Simulator cartridge inserted.", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("definition").and(page.getByText(id, { exact: true })),
+  ).toBeVisible();
+}
 async function selectedJob(
   page: import("@playwright/test").Page,
   state: string,
@@ -412,29 +437,19 @@ test.describe.serial("real simulator console", () => {
     await expect(
       page.getByRole("cell", { name: "LAB-BROWSER-001", exact: true }),
     ).toBeVisible();
-    await page.getByLabel("Cartridge ID", { exact: true }).fill("other");
-    await page
-      .getByRole("button", { name: "Insert cartridge", exact: true })
-      .click();
-    await expect(page.getByText("Simulator cartridge inserted.")).toBeVisible();
+    await insertCartridge(page, "other");
     await planBackup(page);
     await page.getByRole("button", { name: "Run backup", exact: true }).click();
     await selectedJob(page, "waiting media");
     await nav(page, "Tapes");
-    await page.getByLabel("Cartridge ID", { exact: true }).fill("lab");
-    await page
-      .getByRole("button", { name: "Insert cartridge", exact: true })
-      .click();
+    await insertCartridge(page, "lab");
     await nav(page, "Jobs");
     await page
       .getByRole("button", { name: "Recheck selected tape", exact: true })
       .click();
     await selectedJob(page, "succeeded");
     await nav(page, "Tapes");
-    await page.getByLabel("Cartridge ID", { exact: true }).fill("other");
-    await page
-      .getByRole("button", { name: "Insert cartridge", exact: true })
-      .click();
+    await insertCartridge(page, "other");
     await planBackup(page);
     await page.getByRole("button", { name: "Run backup", exact: true }).click();
     await selectedJob(page, "waiting media");
@@ -481,10 +496,7 @@ test.describe.serial("real simulator console", () => {
   }) => {
     await login(page);
     await nav(page, "Tapes");
-    await page.getByLabel("Cartridge ID", { exact: true }).fill("lab");
-    await page
-      .getByRole("button", { name: "Insert cartridge", exact: true })
-      .click();
+    await insertCartridge(page, "lab");
     await planBackup(page);
     await writeFile(
       path.join(fixture, "source/example.txt"),
