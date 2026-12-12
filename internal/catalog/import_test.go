@@ -446,3 +446,33 @@ func TestManagedReimportDowngradesKnownCorruptArchive(t *testing.T) {
 		}
 	}
 }
+
+func TestManagedImportRejectsUnclosedEvidence(t *testing.T) {
+	drive, _, label, _ := managedFixture(t)
+	if err := drive.SetFaults(sim.Faults{FailLeaseClose: true}); err != nil {
+		t.Fatal(err)
+	}
+	s := openStore(t)
+	i := Importer{Store: s, Drive: drive}
+	j := importJob(t, s, ImportOptions{Mode: "managed"})
+	err := i.Execute(ctx, j)
+	if !errors.Is(err, sim.ErrInjected) {
+		t.Fatal(err)
+	}
+	if err := s.FinishExecution(ctx, j.ID, err); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.ArchiveCount(ctx, label.VolumeID); err != nil || n != 0 {
+		t.Fatal("published before lease close", n, err)
+	}
+	if err := drive.SetFaults(sim.Faults{}); err != nil {
+		t.Fatal(err)
+	}
+	j = importJob(t, s, ImportOptions{Mode: "managed"})
+	if err := i.Execute(ctx, j); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.ArchiveCount(ctx, label.VolumeID); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+}

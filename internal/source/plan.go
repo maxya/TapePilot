@@ -107,11 +107,12 @@ func Create(ctx context.Context, roots []Root, id, selection, spool string, excl
 		return nil, e
 	}
 	p = &Plan{privateDirectory: dir, cleanup: cleanup, cleanupName: filepath.Base(dir), SourceID: id, Selection: selection, Directory: dir, root: root, limits: limits, ExpiresAt: time.Now().UTC().Add(limits.TTL)}
-	defer func() {
+	// Capture the allocated plan before a failed return replaces p with nil.
+	defer func(allocated *Plan) {
 		if err != nil {
-			p.Close()
+			err = errors.Join(err, allocated.Close())
 		}
-	}()
+	}(p)
 	mounts, e := mountBoundaries(root)
 	if e != nil {
 		return nil, e
@@ -268,7 +269,11 @@ func Create(ctx context.Context, roots []Root, id, selection, spool string, excl
 			return nil, e
 		}
 	}
-	if e = walk(target, 0); e != nil {
+	depth := 0
+	if selection != "" {
+		depth = len(parts)
+	}
+	if e = walk(target, depth); e != nil {
 		return nil, e
 	}
 	if p.Count == 0 {
@@ -328,9 +333,29 @@ func observe(root *os.Root, name string) (Entry, error) {
 	return entry, e
 }
 func (p *Plan) Validate(ctx context.Context) error {
-	if p == nil || p.privateDirectory == "" || !time.Now().Before(p.ExpiresAt) {
+	if p == nil || !time.Now().Before(p.ExpiresAt) {
 		return ErrChanged
 	}
+	return p.ValidateSource(ctx)
+}
+
+// ValidateSource checks the entire plan after streaming. The start deadline
+// applies when opening a new stream, never to an already running transfer.
+func (p *Plan) ValidateSource(ctx context.Context) error {
+	if p == nil || p.privateDirectory == "" {
+		return ErrChanged
+	}
+	list, e := os.Open(filepath.Join(p.privateDirectory, "paths.nul"))
+	if e != nil {
+		return e
+	}
+	return errors.Join(p.checkSource(ctx, list), list.Close())
+}
+
+// Match the literal tar input to the recorded entries in lockstep. ReadAt
+// through a section reader leaves the pinned descriptor positioned at zero.
+func (p *Plan) checkSource(ctx context.Context, list *os.File) error {
+	names := bufio.NewReaderSize(io.NewSectionReader(list, 0, math.MaxInt64), p.limits.PathBytes+1)
 	mounts, e := mountBoundaries(p.root)
 	if e != nil {
 		return e
@@ -363,6 +388,10 @@ func (p *Plan) Validate(ctx context.Context) error {
 		if e = json.Unmarshal(scanner.Bytes(), &expected); e != nil {
 			return e
 		}
+		name, readErr := names.ReadSlice(0)
+		if readErr != nil || string(name[:len(name)-1]) != expected.Name {
+			return ErrChanged
+		}
 		if mounts[filepath.Join(p.root, expected.Name)] {
 			return ErrUnsafe
 		}
@@ -378,6 +407,9 @@ func (p *Plan) Validate(ctx context.Context) error {
 	if e = scanner.Err(); e != nil {
 		return e
 	}
+	if _, err := names.ReadByte(); err != io.EOF {
+		return ErrChanged
+	}
 	if count != p.Count {
 		return ErrChanged
 	}
@@ -387,8 +419,8 @@ func (p *Plan) Validate(ctx context.Context) error {
 // OpenFiles revalidates a plan and returns pinned directory and literal list
 // descriptors. The caller owns both descriptors.
 func (p *Plan) OpenFiles(ctx context.Context) (*os.File, *os.File, error) {
-	if e := p.Validate(ctx); e != nil {
-		return nil, nil, e
+	if p == nil || p.privateDirectory == "" || !time.Now().Before(p.ExpiresAt) {
+		return nil, nil, ErrChanged
 	}
 	root, e := os.Open(p.root)
 	if e != nil {
@@ -408,6 +440,9 @@ func (p *Plan) OpenFiles(ctx context.Context) (*os.File, *os.File, error) {
 	if e != nil {
 		root.Close()
 		return nil, nil, e
+	}
+	if e = p.checkSource(ctx, list); e != nil {
+		return nil, nil, errors.Join(e, root.Close(), list.Close())
 	}
 	return root, list, nil
 }

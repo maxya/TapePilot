@@ -117,3 +117,31 @@ func TestSMTPPendingQueueCapacityIsVisible(t *testing.T) {
 		t.Fatal("queue overflow silent")
 	}
 }
+
+func TestSMTPAbandonedFinalAttemptIsVisibleAndNeverRetried(t *testing.T) {
+	s, _ := openTest(t)
+	if err := s.ConfigureSMTP(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	j := failedOutboxJob(t, s)
+	now := time.Now().UTC().Add(time.Hour)
+	for attempt := 1; attempt <= 5; attempt++ {
+		m, err := s.ClaimOutbox(ctx, now)
+		if err != nil || m.Attempts != attempt {
+			t.Fatal(m, err)
+		}
+		now = now.Add(6 * time.Minute)
+	}
+	for range 2 {
+		if _, err := s.ClaimOutbox(ctx, now); !errors.Is(err, ErrNotFound) {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	if err := s.db.QueryRow("SELECT count(*) FROM notifications WHERE job_id=? AND code='SMTP_DELIVERY_FAILED'", j.ID).Scan(&n); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if err := s.db.QueryRow("SELECT count(*) FROM notification_outbox WHERE job_id=? AND permanent_failure=1 AND attempts=5", j.ID).Scan(&n); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+}

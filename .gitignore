@@ -4,6 +4,8 @@
 node_modules/
 .svelte-kit/
 build/
+/web/test-results/
+/web/playwright-report/
 
 /AGENTS.md
 /int-docs/

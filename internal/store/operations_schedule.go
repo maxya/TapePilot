@@ -55,6 +55,17 @@ func scanSchedule(row scanner) (s Schedule, e error) {
 	e = row.Scan(&s.ID, &s.ProfileID, &s.Cadence, &s.Timezone, &s.LocalTime, &s.Weekday, &s.Enabled, &s.Revision, &s.CreatedAt, &s.UpdatedAt, &s.LastSlot, &s.Operation)
 	return
 }
+func requireScheduleProfile(ctx context.Context, tx *sql.Tx, id string) error {
+	var exists bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM backup_profiles WHERE id=?)", id).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) CreateSchedule(ctx context.Context, v Schedule, actor string) (Schedule, error) {
 	if v.Operation == "" {
 		v.Operation = domain.Backup
@@ -70,6 +81,9 @@ func (s *Store) CreateSchedule(ctx context.Context, v Schedule, actor string) (S
 	v.CreatedAt = stamp()
 	v.UpdatedAt = v.CreatedAt
 	e := s.transaction(ctx, func(tx *sql.Tx) error {
+		if err := requireScheduleProfile(ctx, tx, v.ProfileID); err != nil {
+			return err
+		}
 		var count int
 		if e := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM schedules").Scan(&count); e != nil {
 			return e
@@ -105,7 +119,7 @@ func (s *Store) ListSchedules(ctx context.Context) ([]Schedule, error) {
 }
 func (s *Store) UpdateSchedule(ctx context.Context, v Schedule, actor string) (Schedule, error) {
 	if v.Operation == "" {
-		v.Operation = domain.Backup
+		return v, ErrOperations
 	}
 	if e := ValidSchedule(v); e != nil {
 		return v, e
@@ -115,6 +129,9 @@ func (s *Store) UpdateSchedule(ctx context.Context, v Schedule, actor string) (S
 	}
 	v.UpdatedAt = stamp()
 	e := s.transaction(ctx, func(tx *sql.Tx) error {
+		if err := requireScheduleProfile(ctx, tx, v.ProfileID); err != nil {
+			return err
+		}
 		result, e := tx.ExecContext(ctx, "UPDATE schedules SET operation=?,profile_id=?,cadence=?,timezone=?,local_time=?,weekday=?,enabled=?,revision=revision+1,updated_at=? WHERE id=? AND revision=?", v.Operation, v.ProfileID, v.Cadence, v.Timezone, v.LocalTime, v.Weekday, v.Enabled, v.UpdatedAt, v.ID, v.Revision)
 		if e != nil {
 			return e
@@ -165,7 +182,7 @@ func (s *Store) FireSchedule(ctx context.Context, id string, revision int64, slo
 		if v.Cadence == "weekly" && int(dueAt.In(location).Weekday()) != v.Weekday {
 			return ErrOperations
 		}
-		start, e := time.Parse(time.RFC3339Nano, v.CreatedAt)
+		start, e := time.Parse(time.RFC3339Nano, v.UpdatedAt)
 		if e != nil {
 			return e
 		}

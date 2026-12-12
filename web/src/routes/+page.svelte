@@ -102,6 +102,7 @@
   let backupProfileID = $state("");
   let restorePreview = $state<RestorePlan | null>(null);
   let restoreRunKey = $state("");
+  let restoreRevision = 0;
   let backupRunKey = $state("");
   let editingProfile = $state<Profile | null>(null);
   let sourceChildren = $state<{ name: string; directory: boolean }[]>([]);
@@ -130,7 +131,9 @@
   let jobCursor = $state("");
   let loadingJobs = $state(false);
   let jobHistoryRequest = 0;
-  const unread = $derived(alerts.filter((item) => !item.read_at).length);
+  let unread = $state(0);
+  let olderAlerts = $state(false);
+  let olderAudit = $state(false);
   const verified = $derived(verifiedArchiveCount(archives));
   const attention = $derived(
     jobs.filter((item) =>
@@ -248,9 +251,8 @@
         api.get<Schedule[]>("/schedules").then((value) => {
           schedules = value;
         }),
-        api.get<Notification[]>("/notifications").then((value) => {
-          alerts = value;
-        }),
+        loadAlerts(),
+        refreshUnread(),
       ]);
       const firstSource = sources[0];
       if (!profileSource && firstSource) profileSource = firstSource.id;
@@ -299,7 +301,8 @@
       await api.mutate("/auth/logout", {});
       authenticated = false;
       api.session("");
-      selectedJob = null;
+      // Drop cached catalog results, confirmations and pending plans.
+      window.location.reload();
     } catch (value) {
       showError(value);
     } finally {
@@ -470,8 +473,9 @@
     members = [];
     selectedMembers = [];
     allMembers = true;
-    restorePreview = null;
-    restoreRunKey = "";
+    legacySource = "";
+    legacyConfirmed = false;
+    invalidateRestore();
     memberCursor = "";
     memberDirectory = null;
     moreMembers = false;
@@ -550,8 +554,7 @@
     selectedMembers = checked
       ? [...selectedMembers, id]
       : selectedMembers.filter((item) => item !== id);
-    restorePreview = null;
-    restoreRunKey = "";
+    invalidateRestore();
   }
   function options(): RestoreOptions {
     return {
@@ -575,8 +578,7 @@
       archive.id === fresh.id ? fresh : archive,
     );
     if (!restoreIntegrityUsable(fresh)) {
-      restorePreview = null;
-      restoreRunKey = "";
+      invalidateRestore();
       error =
         "Restore requires current verified or observed integrity. Run read-only verification and refresh this archive.";
       return false;
@@ -592,13 +594,14 @@
     }
     busy = true;
     error = "";
-    restorePreview = null;
+    invalidateRestore();
+    const revision = restoreRevision;
     try {
-      if (!(await refreshRestoreEvidence())) return;
-      restorePreview = await api.mutate<RestorePlan>(
-        "/restores/plan",
-        options(),
-      );
+      if (!(await refreshRestoreEvidence()) || revision !== restoreRevision)
+        return;
+      const plan = await api.mutate<RestorePlan>("/restores/plan", options());
+      if (revision !== restoreRevision) return;
+      restorePreview = plan;
       restoreRunKey = newRunKey();
     } catch (value) {
       showError(value);
@@ -611,14 +614,15 @@
     busy = true;
     error = "";
     try {
-      if (!(await refreshRestoreEvidence())) return;
+      const revision = restoreRevision;
+      if (!(await refreshRestoreEvidence()) || revision !== restoreRevision)
+        return;
       const job = await api.mutate<Job>(
         "/restores/run",
         { plan_id: restorePreview.id },
         restoreRunKey,
       );
-      restorePreview = null;
-      restoreRunKey = "";
+      invalidateRestore();
       selectedJob = job;
       tab = "Jobs";
       notice = "Restore job queued.";
@@ -726,12 +730,38 @@
       busy = false;
     }
   }
+  async function refreshUnread() {
+    const dashboard = await api.get<{ unread_notifications: number }>(
+      "/dashboard",
+    );
+    unread = dashboard.unread_notifications;
+  }
+  async function loadAlerts(before = 0) {
+    const page = await api.get<Notification[]>(
+      "/notifications?before=" + before + "&limit=101",
+    );
+    if (before && alerts.at(-1)?.id !== before) return;
+    olderAlerts = page.length > 100;
+    alerts = [...(before ? alerts : []), ...page.slice(0, 100)];
+  }
+  async function loadOlderAlerts() {
+    busy = true;
+    error = "";
+    try {
+      await loadAlerts(alerts.at(-1)?.id);
+    } catch (value) {
+      showError(value);
+    } finally {
+      busy = false;
+    }
+  }
   async function markRead(item: Notification) {
     busy = true;
     error = "";
     try {
       await api.mutate("/notifications/" + item.id + "/read", {});
-      await refresh();
+      item.read_at = new Date().toISOString();
+      await refreshUnread();
     } catch (value) {
       showError(value);
     } finally {
@@ -770,6 +800,7 @@
     }
   }
   function invalidateRestore() {
+    restoreRevision++;
     restorePreview = null;
     restoreRunKey = "";
   }
@@ -830,11 +861,15 @@
       busy = false;
     }
   }
-  async function loadAudit() {
+  async function loadAudit(before = 0) {
     loadingAudit = true;
     error = "";
     try {
-      auditEvents = await api.get<AuditEvent[]>("/audit?limit=50");
+      const page = await api.get<AuditEvent[]>(
+        "/audit?before=" + before + "&limit=51",
+      );
+      olderAudit = page.length > 50;
+      auditEvents = [...(before ? auditEvents : []), ...page.slice(0, 50)];
     } catch (value) {
       showError(value);
     } finally {
@@ -1886,10 +1921,7 @@
               ><input
                 type="checkbox"
                 bind:checked={allMembers}
-                onchange={() => {
-                  restorePreview = null;
-                  restoreRunKey = "";
-                }}
+                onchange={invalidateRestore}
               />Restore the full archive</label
             >
             <nav class="actions" aria-label="Archive directories">
@@ -2094,10 +2126,7 @@
             <div class="actions">
               <button
                 class="secondary"
-                onclick={() => {
-                  restorePreview = null;
-                  restoreRunKey = "";
-                }}
+                onclick={invalidateRestore}
                 disabled={busy}>Discard preview</button
               ><button
                 onclick={() => {
@@ -2471,17 +2500,23 @@
           </div>
           {#if auditEvents.length}<ul class="event-list">
               {#each auditEvents as entry (entry.id)}<li>
-                  <time datetime={entry.timestamp}
-                    >{instant(entry.timestamp)}</time
+                  <time datetime={entry.created_at}
+                    >{instant(entry.created_at)}</time
                   >
                   <div>
                     <strong>{label(entry.action)}</strong> ({entry.actor}) —
-                    {escapeControlChars(entry.details)}
+                    {escapeControlChars(entry.object)}
                   </div>
                 </li>{/each}
             </ul>{:else}<p class="empty">
               Load audit events to inspect recorded administrative actions.
             </p>{/if}
+          {#if olderAudit}<button
+              class="secondary"
+              disabled={loadingAudit}
+              onclick={() => void loadAudit(auditEvents.at(-1)?.id)}
+              >Load older audit events</button
+            >{/if}
         </section>
       {:else if tab === "Alerts"}
         <div class="page-heading">
@@ -2520,6 +2555,11 @@
               <strong>Your inbox is clear</strong>New operational events appear
               here.
             </div>{/if}
+          {#if olderAlerts}<button
+              class="secondary"
+              disabled={busy || refreshing}
+              onclick={() => void loadOlderAlerts()}>Load older alerts</button
+            >{/if}
         </section>
       {/if}
     </main>

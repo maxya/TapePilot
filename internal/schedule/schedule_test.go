@@ -41,6 +41,11 @@ func TestNewSchedulesDoNotBackfillBeforeCreation(t *testing.T) {
 	if _, ok, e := Latest(s, instant(t, "2026-11-24T14:00:00Z")); e != nil || ok {
 		t.Fatal("schedule ran before creation", ok, e)
 	}
+	s.UpdatedAt = s.CreatedAt
+	s.CreatedAt = "2026-11-20T09:00:00Z"
+	if _, ok, e := Latest(s, instant(t, "2026-11-24T14:00:00Z")); e != nil || ok {
+		t.Error("schedule backfilled before edit", ok, e)
+	}
 	s.Timezone = "Local"
 	if _, _, e := Latest(s, time.Now()); e == nil {
 		t.Fatal("host-dependent timezone accepted")

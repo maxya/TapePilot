@@ -9,7 +9,7 @@ import (
 	"github.com/maxya/TapePilot/internal/domain"
 )
 
-// A restore or managed re-import can disprove a catalog entry without running
+// A backup preflight, restore or managed re-import can disprove a catalog entry without running
 // a standalone verify job. Bind this evidence to the observed on-media header,
 // immutable job and physical file. Never use a private spool error as evidence.
 type scopedAssessment struct {
@@ -23,7 +23,7 @@ func (e *scopedAssessment) Error() string { return e.cause.Error() }
 func (e *scopedAssessment) Unwrap() error { return e.cause }
 
 // ManagedReadMismatch attaches an already observed raw-media mismatch to its job.
-// suffix applies to a managed import whose scan stopped at the first bad pair.
+// suffix applies to a managed scan that stopped at the first bad pair.
 func ManagedReadMismatch(jobID, volumeID, header string, dataIndex int64, suffix bool, cause error) error {
 	if cause == nil {
 		cause = ErrEvidence
@@ -57,6 +57,10 @@ func applyScopedAssessment(ctx context.Context, tx *sql.Tx, j Job, runErr error)
 			return err
 		}
 		if e.suffix || index != e.index {
+			return ErrEvidence
+		}
+	case domain.Backup:
+		if !e.suffix || j.State != domain.Preflight || j.VolumeID != e.volumeID {
 			return ErrEvidence
 		}
 	case domain.Import:

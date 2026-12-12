@@ -3,6 +3,7 @@
 package sim
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -13,11 +14,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/maxya/TapePilot/internal/hostfile"
 	"github.com/maxya/TapePilot/internal/tape"
 )
 
@@ -41,6 +44,7 @@ type Faults struct {
 	FailReadRecord    int64
 	CorruptReadRecord int64
 	FailClose         bool
+	FailLeaseClose    bool
 	FailCloseAtIndex  *uint64
 	EndOfMediaRecord  int64
 	FailMotion        bool
@@ -139,6 +143,12 @@ func (d *Drive) Create(id string, capacity int64, protected bool) error {
 	return save(dir, media{Version: 1, ID: id, Generation: generation, Capacity: capacity, WriteProtected: protected, Files: []int64{}})
 }
 func (d *Drive) Insert(id string) error {
+	return d.InsertWithSelection(id, nil)
+}
+
+// InsertWithSelection commits the selection under the drive lock before
+// making the change visible. The callback must never reenter the drive.
+func (d *Drive) InsertWithSelection(id string, commit func() error) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.active != nil {
@@ -150,6 +160,11 @@ func (d *Drive) Insert(id string) error {
 	_, err := load(filepath.Join(d.root, id))
 	if err != nil {
 		return err
+	}
+	if commit != nil {
+		if err := commit(); err != nil {
+			return err
+		}
 	}
 	d.inserted = id
 	return nil
@@ -224,7 +239,11 @@ func (l *Lease) Close() error {
 	}
 	l.closed = true
 	l.drive.active = nil
-	return l.lock.Close()
+	err := l.lock.Close()
+	if l.drive.faults.FailLeaseClose {
+		return errors.Join(err, ErrInjected)
+	}
+	return err
 }
 func (l *Lease) Identity(ctx context.Context) (string, error) {
 	l.drive.mu.Lock()
@@ -239,6 +258,13 @@ func (l *Lease) Observe(ctx context.Context) (tape.Observation, error) {
 	}
 	if l.busy {
 		return tape.Observation{}, ErrBusy
+	}
+	fresh, err := readMedia(l.dir)
+	if err != nil {
+		return tape.Observation{}, err
+	}
+	if !l.data.matches(fresh) || fresh.WriteProtected != l.data.WriteProtected {
+		return tape.Observation{}, ErrUncertain
 	}
 	return l.observation, nil
 }
@@ -274,6 +300,12 @@ func (l *Lease) PositionFile(ctx context.Context, index uint64) error {
 	return l.motion(ctx, index)
 }
 func (l *Lease) Unload(ctx context.Context) error {
+	return l.UnloadWithSelection(ctx, nil)
+}
+
+// UnloadWithSelection commits the selection under the drive lock before
+// making the change visible. The callback must never reenter the drive.
+func (l *Lease) UnloadWithSelection(ctx context.Context, commit func() error) error {
 	l.drive.mu.Lock()
 	defer l.drive.mu.Unlock()
 	if err := l.check(ctx); err != nil {
@@ -284,6 +316,11 @@ func (l *Lease) Unload(ctx context.Context) error {
 	}
 	if l.drive.faults.FailMotion {
 		return ErrInjected
+	}
+	if commit != nil {
+		if err := commit(); err != nil {
+			return err
+		}
 	}
 	l.drive.inserted = ""
 	l.observation.Nonce = ""
@@ -384,7 +421,7 @@ func (l *Lease) OpenWriter(ctx context.Context, permit tape.WritePermit) (tape.R
 	if err != nil {
 		return nil, err
 	}
-	if fresh.Generation != l.data.Generation || fresh.ID != l.data.ID || len(fresh.Files) != len(l.data.Files) || fresh.Uncertain || fresh.Pending != nil {
+	if !l.data.matches(fresh) {
 		return nil, ErrUncertain
 	}
 	if fresh.WriteProtected {
@@ -433,7 +470,47 @@ func (l *Lease) OpenReader(ctx context.Context) (tape.RecordReader, error) {
 	return &reader{lease: l}, nil
 }
 
-func load(dir string) (media, error) {
+// Missing, duplicate and null safety fields cannot imply writable media.
+// Match exact keys because encoding/json also accepts case-insensitive aliases.
+func decodeMedia(raw []byte, m *media) error {
+	fields := map[string]any{
+		"version": &m.Version, "id": &m.ID, "generation": &m.Generation,
+		"capacity_bytes": &m.Capacity, "write_protected": &m.WriteProtected,
+		"records_per_file": &m.Files, "uncertain": &m.Uncertain, "pending_file": &m.Pending,
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
+		return ErrUncertain
+	}
+	for d.More() {
+		key, err := d.Token()
+		name, ok := key.(string)
+		if err != nil || !ok || fields[name] == nil {
+			return ErrUncertain
+		}
+		var value json.RawMessage
+		if d.Decode(&value) != nil || bytes.Equal(value, []byte("null")) || json.Unmarshal(value, fields[name]) != nil {
+			return ErrUncertain
+		}
+		delete(fields, name)
+	}
+	delete(fields, "pending_file")
+	if tok, err := d.Token(); err != nil || tok != json.Delim('}') || len(fields) != 0 {
+		return ErrUncertain
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return ErrUncertain
+	}
+	return nil
+}
+
+func (m media) matches(other media) bool {
+	return m.ID == other.ID && m.Generation == other.Generation && m.Capacity == other.Capacity &&
+		m.Uncertain == other.Uncertain && slices.Equal(m.Files, other.Files) &&
+		((m.Pending == nil && other.Pending == nil) || (m.Pending != nil && other.Pending != nil && *m.Pending == *other.Pending))
+}
+
+func readMedia(dir string) (media, error) {
 	var m media
 	info, err := os.Lstat(dir)
 	if err != nil {
@@ -442,22 +519,23 @@ func load(dir string) (media, error) {
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return m, ErrUncertain
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "media.json"), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	raw, err := hostfile.Read(filepath.Join(dir, "media.json"), 0, 1<<20)
 	if err != nil {
 		return m, err
 	}
-	defer f.Close()
-	decoder := json.NewDecoder(io.LimitReader(f, 1024*1024))
-	decoder.DisallowUnknownFields()
-	if err = decoder.Decode(&m); err != nil {
+	if err = decodeMedia(raw, &m); err != nil {
 		return m, err
-	}
-	var extra any
-	if decoder.Decode(&extra) != io.EOF {
-		return m, ErrUncertain
 	}
 	if m.Version != 1 || !validID.MatchString(m.ID) || filepath.Base(dir) != m.ID || m.Generation == "" || m.Capacity < tape.RecordBytes {
 		return m, ErrUncertain
+	}
+	return m, nil
+}
+
+func load(dir string) (media, error) {
+	m, err := readMedia(dir)
+	if err != nil {
+		return m, err
 	}
 	var used int64
 	expectedFiles := make(map[string]bool, len(m.Files))
@@ -487,6 +565,10 @@ func load(dir string) (media, error) {
 			continue
 		}
 		if m.Pending != nil && entry.Name() == filepath.Base(filePath(dir, *m.Pending)) {
+			info, err := entry.Info()
+			if err != nil || !info.Mode().IsRegular() {
+				return m, ErrUncertain
+			}
 			continue
 		}
 		if !expectedFiles[entry.Name()] {

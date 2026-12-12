@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"io"
 
 	"github.com/maxya/TapePilot/internal/domain"
 	"github.com/maxya/TapePilot/internal/media"
@@ -22,7 +21,17 @@ func (r *Runtime) DriveJob(ctx context.Context, j store.Job) (result error) {
 	if err != nil {
 		return err
 	}
-	defer func() { result = errors.Join(result, l.Close()) }()
+	closed := false
+	defer func(j store.Job) {
+		if !closed {
+			if closeErr := l.Close(); closeErr != nil {
+				result = errors.Join(result, closeErr)
+				if j.Kind == domain.Verify {
+					result = errors.Join(result, r.Store.InvalidateMediaAssessment(context.WithoutCancel(ctx), j.ID))
+				}
+			}
+		}
+	}(j)
 	if j.Kind == domain.Verify {
 		v, err := r.Store.GetVolume(ctx, j.VolumeID)
 		if err != nil {
@@ -57,10 +66,7 @@ func (r *Runtime) DriveJob(ctx context.Context, j store.Job) (result error) {
 	case domain.Rewind:
 		err = l.Rewind(ctx)
 	case domain.Unload:
-		err = l.Unload(ctx)
-		if err == nil {
-			err = r.clearSelection()
-		}
+		err = r.unload(ctx, l)
 	case domain.Inspect:
 		_, err = l.Status(ctx)
 	case domain.Verify:
@@ -99,12 +105,7 @@ func (r *Runtime) DriveJob(ctx context.Context, j store.Job) (result error) {
 			if errors.Is(scanErr, volume.ErrIdentity) || errors.Is(scanErr, volume.ErrFinalization) || scanned.Volume.VolumeID != expected.ID || scanned.Header.SHA256 != expected.HeaderSHA256 {
 				return errors.Join(scanErr, r.Store.InvalidateMediaAssessment(context.WithoutCancel(ctx), j.ID))
 			}
-			confirmed := catalogMismatch || ((errors.Is(scanErr, media.ErrFormat) || errors.Is(scanErr, io.ErrUnexpectedEOF)) && !errors.Is(scanErr, media.ErrRead) && !errors.Is(scanErr, context.Canceled) && !errors.Is(scanErr, context.DeadlineExceeded))
-			// A malformed header cannot identify an affected archive. Only a
-			// scan that matched the bound header can directly disprove a pair.
-			if scanned.Volume.VolumeID != expected.ID || scanned.Header.SHA256 != expected.HeaderSHA256 {
-				confirmed = false
-			}
+			confirmed := catalogMismatch || volume.ConfirmedTailDamage(scanErr)
 			recordErr := r.Store.FailMediaAssessment(context.WithoutCancel(ctx), j.ID, 2*scanned.Pairs+1, confirmed)
 			return errors.Join(scanErr, recordErr)
 		}
@@ -123,6 +124,10 @@ func (r *Runtime) DriveJob(ctx context.Context, j store.Job) (result error) {
 		return errors.New("unsupported drive operation")
 	}
 	if err != nil {
+		return err
+	}
+	closed = true
+	if err = l.Close(); err != nil {
 		return err
 	}
 	_, err = r.Store.Transition(ctx, j.ID, j.Version, domain.Succeeded, "complete", "")

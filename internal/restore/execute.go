@@ -170,7 +170,14 @@ func checkSpace(spool, output *os.File, spoolBytes, outputBytes, reserveBytes in
 	}
 	return nil
 }
-func (r *Restore) Execute(ctx context.Context, j store.Job) (resultErr error) {
+func (r *Restore) Execute(ctx context.Context, j store.Job) error {
+	if err := r.restore(ctx, j); err != nil {
+		return err
+	}
+	return r.Store.CompleteRestorePublication(ctx, j.ID)
+}
+
+func (r *Restore) restore(ctx context.Context, j store.Job) (resultErr error) {
 	if os.Geteuid() == 0 {
 		return ErrRoot
 	}
@@ -192,7 +199,7 @@ func (r *Restore) Execute(ctx context.Context, j store.Job) (resultErr error) {
 	if err != nil {
 		return err
 	}
-	defer outputRoot.Close()
+	defer func() { resultErr = errors.Join(resultErr, outputRoot.Close()) }()
 	if _, err = outputRoot.Lstat(options.DestinationSlug); !errors.Is(err, os.ErrNotExist) {
 		return ErrDestination
 	}
@@ -200,17 +207,17 @@ func (r *Restore) Execute(ctx context.Context, j store.Job) (resultErr error) {
 	if err != nil {
 		return err
 	}
-	defer spoolRoot.Close()
+	defer func() { resultErr = errors.Join(resultErr, spoolRoot.Close()) }()
 	outputDir, err := outputRoot.Open(".")
 	if err != nil {
 		return err
 	}
-	defer outputDir.Close()
+	defer func() { resultErr = errors.Join(resultErr, outputDir.Close()) }()
 	spoolDir, err := spoolRoot.Open(".")
 	if err != nil {
 		return err
 	}
-	defer spoolDir.Close()
+	defer func() { resultErr = errors.Join(resultErr, spoolDir.Close()) }()
 	if err = checkSpace(spoolDir, outputDir, p.SpoolBytes, p.OutputBytes, r.ReserveBytes); err != nil {
 		return err
 	}
@@ -247,7 +254,11 @@ func (r *Restore) Execute(ctx context.Context, j store.Job) (resultErr error) {
 		if err != nil {
 			return err
 		}
-		defer func() { resultErr = errors.Join(resultErr, lease.Close()) }()
+		defer func() {
+			if lease != nil {
+				resultErr = errors.Join(resultErr, lease.Close())
+			}
+		}()
 		if err = lease.Rewind(ctx); err != nil {
 			return err
 		}
@@ -378,6 +389,13 @@ func (r *Restore) Execute(ctx context.Context, j store.Job) (resultErr error) {
 	}
 	closeErr := source.Close()
 	source = nil
+	// A private spool cannot authorize extraction until its reader and
+	// exclusive lease have both closed successfully.
+	if lease != nil {
+		_, observeErr := lease.Observe(ctx)
+		closeErr = errors.Join(closeErr, observeErr, lease.Close())
+		lease = nil
+	}
 	if closeErr != nil {
 		return closeErr
 	}
@@ -423,12 +441,12 @@ func (r *Restore) Execute(ctx context.Context, j store.Job) (resultErr error) {
 	if err != nil {
 		return err
 	}
-	defer stage.Close()
+	defer func() { resultErr = errors.Join(resultErr, stage.Close()) }()
 	list, err := spoolRoot.OpenFile(workName+"/selection.nul", os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err != nil {
 		return err
 	}
-	defer list.Close()
+	defer func() { resultErr = errors.Join(resultErr, list.Close()) }()
 	for _, name := range p.order {
 		if member, selected := p.selected[name]; selected {
 			if _, err = io.WriteString(list, member.RawPath+"\x00"); err != nil {
@@ -491,7 +509,7 @@ func (r *Restore) Execute(ctx context.Context, j store.Job) (resultErr error) {
 	if err = r.step("after_rename"); err != nil {
 		return err
 	}
-	return r.Store.CompleteRestorePublication(ctx, j.ID)
+	return nil
 }
 
 type recordFile struct {

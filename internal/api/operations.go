@@ -5,6 +5,7 @@ import (
 	"github.com/maxya/TapePilot/internal/domain"
 	"github.com/maxya/TapePilot/internal/store"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 )
@@ -112,9 +113,13 @@ func RegisterOperations(mux *http.ServeMux, runtime *app.Runtime) {
 		reply(w, 200, described)
 	})
 	mux.HandleFunc("POST /api/v1/schedules", func(w http.ResponseWriter, r *http.Request) {
-		var p store.Schedule
+		p := store.Schedule{Operation: domain.Backup}
 		if e := body(w, r, &p); e != nil {
 			fail(w, r, e)
+			return
+		}
+		if p.Operation == "" {
+			fail(w, r, ErrInput)
 			return
 		}
 		out, e := runtime.Store.CreateSchedule(r.Context(), p, "admin")
@@ -197,12 +202,16 @@ func RegisterOperations(mux *http.ServeMux, runtime *app.Runtime) {
 		reply(w, 200, described)
 	})
 	mux.HandleFunc("GET /api/v1/notifications", func(w http.ResponseWriter, r *http.Request) {
-		after, limit, e := operationCursor(r)
+		cursor, limit, newest, e := operationCursor(r)
 		if e != nil {
 			fail(w, r, e)
 			return
 		}
-		out, e := runtime.Store.ListNotifications(r.Context(), after, limit)
+		list := runtime.Store.ListNotifications
+		if newest {
+			list = runtime.Store.ListNotificationsBefore
+		}
+		out, e := list(r.Context(), cursor, limit)
 		if e != nil {
 			fail(w, r, e)
 			return
@@ -227,12 +236,16 @@ func RegisterOperations(mux *http.ServeMux, runtime *app.Runtime) {
 		reply(w, 200, map[string]bool{"read": true})
 	})
 	mux.HandleFunc("GET /api/v1/audit", func(w http.ResponseWriter, r *http.Request) {
-		after, limit, e := operationCursor(r)
+		cursor, limit, newest, e := operationCursor(r)
 		if e != nil {
 			fail(w, r, e)
 			return
 		}
-		out, e := runtime.Store.ListAudit(r.Context(), after, limit)
+		list := runtime.Store.ListAudit
+		if newest {
+			list = runtime.Store.ListAuditBefore
+		}
+		out, e := list(r.Context(), cursor, limit)
 		if e != nil {
 			fail(w, r, e)
 			return
@@ -240,30 +253,31 @@ func RegisterOperations(mux *http.ServeMux, runtime *app.Runtime) {
 		reply(w, 200, out)
 	})
 }
-func operationCursor(r *http.Request) (int64, int, error) {
-	after := int64(0)
+func operationCursor(r *http.Request) (int64, int, bool, error) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || (q.Has("after") && q.Has("before")) {
+		return 0, 0, false, ErrInput
+	}
+	var cursor int64
 	limit := 100
-	for name, values := range r.URL.Query() {
+	for key, values := range q {
 		if len(values) != 1 {
-			return 0, 0, ErrInput
+			return 0, 0, false, ErrInput
 		}
-		if name != "after" && name != "limit" {
-			return 0, 0, ErrInput
+		switch key {
+		case "after", "before":
+			cursor, err = strconv.ParseInt(values[0], 10, 64)
+			if err != nil || cursor < 0 {
+				return 0, 0, false, ErrInput
+			}
+		case "limit":
+			limit, err = strconv.Atoi(values[0])
+			if err != nil || limit < 1 || limit > 200 {
+				return 0, 0, false, ErrInput
+			}
+		default:
+			return 0, 0, false, ErrInput
 		}
 	}
-	if value := r.URL.Query().Get("after"); value != "" {
-		n, e := strconv.ParseInt(value, 10, 64)
-		if e != nil || n < 0 {
-			return 0, 0, ErrInput
-		}
-		after = n
-	}
-	if value := r.URL.Query().Get("limit"); value != "" {
-		n, e := strconv.Atoi(value)
-		if e != nil || n < 1 || n > 200 {
-			return 0, 0, ErrInput
-		}
-		limit = n
-	}
-	return after, limit, nil
+	return cursor, limit, q.Has("before"), nil
 }

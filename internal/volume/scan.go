@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/maxya/TapePilot/internal/media"
@@ -19,6 +20,14 @@ var ErrIdentity = errors.New("MEDIA_CHANGED")
 
 // ErrFinalization means read evidence could not be closed and reidentified.
 var ErrFinalization = errors.New("MEDIA_READ_FINALIZATION_FAILED")
+
+// ConfirmedTailDamage excludes transport failures and unbound observations.
+// Only a finalized scan can disprove the next pair after its valid prefix.
+func ConfirmedTailDamage(err error) bool {
+	return errors.Is(err, ErrTail) && !errors.Is(err, ErrIdentity) && !errors.Is(err, ErrFinalization) &&
+		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) &&
+		!errors.Is(err, media.ErrRead) && (errors.Is(err, media.ErrFormat) || errors.Is(err, io.ErrUnexpectedEOF))
+}
 
 const MaxPairs = 100000
 
@@ -61,12 +70,17 @@ func Scan(ctx context.Context, adapter tape.Adapter, visitor Visitor) (result Re
 	if e != nil {
 		return result, e
 	}
-	closed := false
+	// Prefix evidence also requires a checked close and stable identity,
+	// including when the next pair is malformed or a visitor stops the scan.
 	defer func() {
-		if !closed {
-			if closeErr := reader.Close(); closeErr != nil {
-				err = errors.Join(err, ErrFinalization, closeErr)
-			}
+		if closeErr := reader.Close(); closeErr != nil {
+			err = errors.Join(err, ErrFinalization, closeErr)
+		} else if after, observeErr := adapter.Observe(ctx); observeErr != nil {
+			err = errors.Join(err, ErrFinalization, observeErr)
+		} else if finalIdentity, identityErr := adapter.Identity(ctx); identityErr != nil {
+			err = errors.Join(err, ErrFinalization, identityErr)
+		} else if after != before || finalIdentity != identity {
+			err = errors.Join(err, ErrIdentity)
 		}
 		if err != nil {
 			result.Proof = nil
@@ -127,26 +141,11 @@ func Scan(ctx context.Context, adapter tape.Adapter, visitor Visitor) (result Re
 		verified := time.Now().UTC().Format(time.RFC3339Nano)
 		result.Archives = append(result.Archives, media.ArchiveEntry{ArchiveID: commit.ArchiveID, Sequence: sequence, DataFileIndex: commit.DataFileIndex, CommitFileIndex: commit.CommitFileIndex, DataStreamBytes: data.Bytes, DataSHA256: data.SHA256, CommitSHA256: sum.SHA256, SourceLabel: commit.SourceLabel, CreatedAt: commit.CreatedAt, VerifiedAt: &verified, IntegrityBasis: "ON_MEDIA_MANIFEST"})
 	}
-	closed = true
-	if e = reader.Close(); e != nil {
-		return result, errors.Join(ErrFinalization, e)
-	}
-	after, e := adapter.Observe(ctx)
-	if e != nil {
-		return result, errors.Join(ErrFinalization, e)
-	}
-	finalIdentity, e := adapter.Identity(ctx)
-	if e != nil {
-		return result, errors.Join(ErrFinalization, e)
-	}
-	if after != before || finalIdentity != identity {
-		return result, ErrIdentity
-	}
 	header, e := decodeDigest(result.Header.SHA256)
 	if e != nil {
 		return result, e
 	}
-	proof := tape.AppendProof{Observation: after, VolumeID: result.Volume.VolumeID, HeaderDigest: header, NextIndex: uint64(2*result.Pairs + 1)}
+	proof := tape.AppendProof{Observation: before, VolumeID: result.Volume.VolumeID, HeaderDigest: header, NextIndex: uint64(2*result.Pairs + 1)}
 	if result.Pairs > 0 {
 		previous, e := decodeDigest(result.LastCommit.SHA256)
 		if e != nil {

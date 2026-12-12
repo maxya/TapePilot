@@ -713,3 +713,159 @@ func TestWaitingMediaRecheckPreservesProgressWithoutResumingWrite(t *testing.T) 
 		t.Fatal("invalid waiting-media telemetry", before, after)
 	}
 }
+
+func TestBackupRejectsRolledBackCartridgeBeforeWrite(t *testing.T) {
+	f := newFixture(t)
+	f.initialize(t)
+	dir := filepath.Join(f.root, "tape", "cartridge")
+	before := filepath.Join(f.root, "header-only")
+	if err := os.CopyFS(before, os.DirFS(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.engine.Execute(ctx, f.backup(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dir, filepath.Join(f.root, "complete")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(before, dir); err != nil {
+		t.Fatal(err)
+	}
+
+	j := f.backup(t)
+	err := f.engine.Execute(ctx, j)
+	if !errors.Is(err, store.ErrEvidence) {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "000001.tar")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("wrote past early EOD", err)
+	}
+	if err := f.store.FinishExecution(ctx, j.ID, err); err != nil {
+		t.Fatal(err)
+	}
+	v, err := f.store.GetVolume(ctx, f.volumeID)
+	if err != nil || v.State != domain.Quarantined {
+		t.Fatal(v, err)
+	}
+	archives, err := f.store.ListArchives(ctx, store.ArchiveQuery{VolumeID: f.volumeID, Limit: 2})
+	if err != nil || len(archives) != 1 || archives[0].Integrity != "FAILED" {
+		t.Fatal(archives, err)
+	}
+}
+
+func TestBackupPreflightCorruptionInvalidatesOnlyDamagedSuffix(t *testing.T) {
+	f := newFixture(t)
+	f.initialize(t)
+	for range 2 {
+		if err := f.engine.Execute(ctx, f.backup(t)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := filepath.Join(f.root, "tape", "cartridge")
+	name := filepath.Join(dir, "000003.tar")
+	data, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[0] ^= 1
+	if err := os.WriteFile(name, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	j := f.backup(t)
+	err = f.engine.Execute(ctx, j)
+	if !errors.Is(err, media.ErrFormat) {
+		t.Fatal(err)
+	}
+	if err := f.store.FinishExecution(ctx, j.ID, err); err != nil {
+		t.Fatal(err)
+	}
+	archives, err := f.store.ListArchives(ctx, store.ArchiveQuery{VolumeID: f.volumeID, Limit: 3})
+	if err != nil || len(archives) != 2 {
+		t.Fatal(archives, err)
+	}
+	for _, a := range archives {
+		if (a.Sequence == 1 && a.Integrity != domain.Verified) || (a.Sequence == 2 && a.Integrity != "FAILED") {
+			t.Fatal(a.Sequence, a.Integrity)
+		}
+	}
+}
+
+func TestProtectionAtLastWriterBoundary(t *testing.T) {
+	for _, tc := range []struct{ phase, action, file string }{
+		{"before_data_open", "revoke", "000001.tar"},
+		{"before_commit_open", "seal", "000002.tar"},
+		{"before_commit_open", "cancel", "000002.tar"},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			f := newFixture(t)
+			f.initialize(t)
+			j := f.backup(t)
+			reached := false
+			f.engine.testHook = func(phase string) error {
+				if phase != tc.phase {
+					return nil
+				}
+				reached = true
+				switch tc.action {
+				case "revoke":
+					return f.store.RevokeEnrollment(ctx, f.volumeID, "operator")
+				case "seal":
+					return f.store.SetVolumeState(ctx, f.volumeID, domain.Sealed)
+				default:
+					return f.store.RequestCancel(ctx, j.ID)
+				}
+			}
+			err := f.engine.Execute(ctx, j)
+			if !reached || err == nil {
+				t.Fatalf("boundary reached=%v, execution error=%v", reached, err)
+			}
+			if _, err := os.Stat(filepath.Join(f.root, "tape", "cartridge", tc.file)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("opened writer after protection changed", err)
+			}
+			if got := f.finishFailure(t, j); got.State != domain.RecoveryRequired {
+				t.Fatal(got)
+			}
+			if tc.action == "seal" {
+				v, err := f.store.GetVolume(ctx, f.volumeID)
+				if err != nil || v.State != domain.Sealed {
+					t.Fatal("recovery lost seal", v.State, err)
+				}
+			}
+		})
+	}
+}
+
+func TestLeaseCloseFailurePreventsWritePublication(t *testing.T) {
+	for _, kind := range []domain.Kind{domain.Initialize, domain.Backup} {
+		t.Run(string(kind), func(t *testing.T) {
+			f := newFixture(t)
+			var j store.Job
+			if kind == domain.Initialize {
+				j = f.job(t, kind, InitOptions{CartridgeID: "cartridge", Generation: f.generation, Confirmed: true})
+				f.engine.InitializeArmed = true
+				f.engine.InitializeJobID = j.ID
+			} else {
+				f.initialize(t)
+				j = f.backup(t)
+			}
+			if err := f.drive.SetFaults(sim.Faults{FailLeaseClose: true}); err != nil {
+				t.Fatal(err)
+			}
+			err := f.engine.Execute(ctx, j)
+			if !errors.Is(err, sim.ErrInjected) {
+				t.Fatal(err)
+			}
+			if err := f.store.FinishExecution(ctx, j.ID, err); err != nil {
+				t.Fatal(err)
+			}
+			got, err := f.store.GetJob(ctx, j.ID)
+			if err != nil || got.State != domain.RecoveryRequired {
+				t.Fatal(got.State, err)
+			}
+			if n, err := f.store.ArchiveCount(ctx, f.volumeID); err != nil || n != 0 {
+				t.Fatal(n, err)
+			}
+		})
+	}
+}

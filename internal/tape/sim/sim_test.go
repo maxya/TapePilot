@@ -512,3 +512,59 @@ func TestMotionInvalidatesIssuedPermit(t *testing.T) {
 		t.Fatal("permit survived intervening motion")
 	}
 }
+
+func TestWriterRejectsChangedCapacityBeforeOpen(t *testing.T) {
+	_, l := newDrive(t, Faults{}, 8*tape.RecordBytes)
+	defer l.Close()
+	permit, err := l.AuthorizeInitialization(ctx, "init", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := l.data
+	changed.Capacity = tape.RecordBytes
+	if err := save(l.dir, changed); err != nil {
+		t.Fatal(err)
+	}
+	if w, err := l.OpenWriter(ctx, permit); !errors.Is(err, ErrUncertain) || w != nil {
+		t.Fatal("stale capacity accepted", err)
+	}
+}
+
+func TestIncompleteOrAmbiguousMediaStateFailsClosed(t *testing.T) {
+	d, l := newDrive(t, Faults{}, 8*tape.RecordBytes)
+	name := filepath.Join(l.dir, "media.json")
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][]byte{
+		bytes.Replace(raw, []byte(`"write_protected":false,`), nil, 1),
+		bytes.Replace(raw, []byte(`"write_protected":false`), []byte(`"write_protected":true,"write_protected":false`), 1),
+		bytes.Replace(raw, []byte(`"uncertain":false`), []byte(`"uncertain":null`), 1),
+		bytes.Replace(raw, []byte(`"records_per_file":[]`), []byte(`"records_per_file":null`), 1),
+		append(append(raw, bytes.Repeat([]byte(" "), 1<<20)...), 'x'),
+	} {
+		if err := os.WriteFile(name, bad, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Insert("lab"); err == nil {
+			t.Error("ambiguous metadata accepted")
+		}
+	}
+}
+
+func TestObserveDetectsGenerationChangeUnderLease(t *testing.T) {
+	_, l := newDrive(t, Faults{}, 8*tape.RecordBytes)
+	defer l.Close()
+	changed := l.data
+	changed.Generation = "replacement"
+	if err := save(l.dir, changed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Observe(ctx); !errors.Is(err, ErrUncertain) {
+		t.Fatal("cached generation returned", err)
+	}
+}

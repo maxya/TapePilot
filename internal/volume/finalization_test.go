@@ -15,3 +15,12 @@ func TestScanCloseFailureInvalidatesStagedEvidence(t *testing.T) {
 		t.Fatal(staged, result, err)
 	}
 }
+
+func TestDamagedTailStillRequiresStableIdentity(t *testing.T) {
+	files, _ := testFiles(t)
+	adapter := &fixtureAdapter{files: files[:4], changed: true}
+	result, err := Scan(testContext, adapter, Visitor{})
+	if ConfirmedTailDamage(err) || !errors.Is(err, ErrIdentity) || !errors.Is(err, ErrTail) || result.Proof != nil || result.Pairs != 1 {
+		t.Fatal(result.Pairs, err)
+	}
+}

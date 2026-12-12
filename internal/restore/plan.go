@@ -305,6 +305,7 @@ func (r *Restore) Preview(ctx context.Context, options Options) (Plan, error) {
 		return p, ErrUnsafe
 	}
 	selected := map[string]store.Member{}
+	requested := len(options.MemberIDs)
 	if options.All {
 		for name, m := range nodes {
 			if name != "." {
@@ -330,6 +331,8 @@ func (r *Restore) Preview(ctx context.Context, options Options) (Plan, error) {
 			}
 			if m.Type == string(tar.TypeDir) {
 				if name == "." {
+					// The legacy root selects descendants but is never extracted.
+					requested--
 					prefixes = append(prefixes, "")
 					continue
 				}
@@ -359,7 +362,6 @@ func (r *Restore) Preview(ctx context.Context, options Options) (Plan, error) {
 	if len(selected) == 0 {
 		return p, ErrUnsafe
 	}
-	requested := len(options.MemberIDs)
 	if options.All {
 		requested = len(selected)
 	}

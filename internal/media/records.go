@@ -34,6 +34,10 @@ func (f *FileReader) Read(p []byte) (int, error) {
 	}
 	if len(f.unread) == 0 {
 		n, kind, err := f.records.ReadRecord(f.ctx, f.buffer)
+		// Only an explicit filemark terminates a logical file.
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
 		if err != nil {
 			f.end = err
 			return 0, err

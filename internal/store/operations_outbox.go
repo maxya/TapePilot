@@ -45,7 +45,23 @@ func (s *Store) ConfigureSMTP(ctx context.Context, enabled bool) error {
 // A crash leaves a bounded retry after the reservation interval.
 func (s *Store) ClaimOutbox(ctx context.Context, now time.Time) (message OutboxMessage, err error) {
 	err = s.transaction(ctx, func(tx *sql.Tx) error {
+		// A crash after the fifth reservation leaves no retry available.
+		// Report the unknown outcome once, even when no other email is due.
+		deadline := now.UTC().Format(catalogInstantLayout)
+		if _, e := tx.ExecContext(ctx, `INSERT INTO notifications(job_id,code,message,created_at,dedupe_key)
+			SELECT job_id,'SMTP_DELIVERY_FAILED','Final email delivery could not be confirmed. Check the relay before resending.',?,'smtp-failure:'||id
+			FROM notification_outbox WHERE permanent_failure=0 AND delivered_at IS NULL AND attempts=5 AND next_attempt_at<=?
+			ON CONFLICT(dedupe_key) DO NOTHING`, stamp(), deadline); e != nil {
+			return e
+		}
+		if _, e := tx.ExecContext(ctx, `UPDATE notification_outbox SET permanent_failure=1,last_error_code='SMTP_DELIVERY_UNKNOWN'
+			WHERE permanent_failure=0 AND delivered_at IS NULL AND attempts=5 AND next_attempt_at<=?`, deadline); e != nil {
+			return e
+		}
 		e := tx.QueryRowContext(ctx, "SELECT id,job_id,code,attempts FROM notification_outbox WHERE delivered_at IS NULL AND permanent_failure=0 AND attempts<5 AND next_attempt_at<=? AND (SELECT enabled FROM smtp_preferences WHERE id=1)=1 ORDER BY id LIMIT 1", now.UTC().Format("2006-01-02T15:04:05.000000000Z")).Scan(&message.ID, &message.JobID, &message.Code, &message.Attempts)
+		if e == sql.ErrNoRows {
+			return nil
+		}
 		if e != nil {
 			return e
 		}
@@ -53,6 +69,9 @@ func (s *Store) ClaimOutbox(ctx context.Context, now time.Time) (message OutboxM
 		_, e = tx.ExecContext(ctx, "UPDATE notification_outbox SET attempts=attempts+1,next_attempt_at=? WHERE id=?", now.UTC().Add(5*time.Minute).Format("2006-01-02T15:04:05.000000000Z"), message.ID)
 		return e
 	})
+	if err == nil && message.ID == 0 {
+		err = ErrNotFound
+	}
 	return
 }
 
@@ -65,6 +84,8 @@ func (s *Store) FinishOutbox(ctx context.Context, message OutboxMessage, accepte
 		delivered := any(nil)
 		if accepted {
 			delivered = stamp()
+		} else if message.Attempts == 5 {
+			permanent = true
 		}
 		result, e := tx.ExecContext(ctx, "UPDATE notification_outbox SET delivered_at=?,permanent_failure=?,last_error_code=?,next_attempt_at=? WHERE id=? AND attempts=? AND job_id=? AND code=? AND delivered_at IS NULL AND permanent_failure=0", delivered, permanent, code, next.UTC().Format("2006-01-02T15:04:05.000000000Z"), message.ID, message.Attempts, message.JobID, message.Code)
 		if e != nil {
@@ -77,7 +98,7 @@ func (s *Store) FinishOutbox(ctx context.Context, message OutboxMessage, accepte
 		if n != 1 {
 			return ErrConflict
 		}
-		if !accepted && (permanent || message.Attempts == 5) {
+		if !accepted && permanent {
 			_, e = tx.ExecContext(ctx, "INSERT INTO notifications(job_id,code,message,created_at,dedupe_key) VALUES(?,'SMTP_DELIVERY_FAILED','Email delivery failed. Review the configured relay and credentials.',?,?) ON CONFLICT(dedupe_key) DO NOTHING", message.JobID, stamp(), "smtp-failure:"+strconv.FormatInt(message.ID, 10))
 			if e != nil {
 				return e

@@ -158,3 +158,25 @@ func mustOptions(t *testing.T, value any) []byte {
 	}
 	return raw
 }
+
+func TestLegacyRootAndChildSelection(t *testing.T) {
+	raw := append(rawHeader(t, ".", tar.TypeDir, 0), rawHeader(t, "./child", tar.TypeReg, 0)...)
+	f, imported := importPAXFixture(t, append(raw, make([]byte, 1024)...))
+	if imported.State != domain.Succeeded {
+		t.Fatal(imported)
+	}
+	members, err := f.s.ListMembers(ctx, f.archiveID, 0, 5)
+	if err != nil || len(members) != 2 {
+		t.Fatal(members, err)
+	}
+	opts := f.options("root-and-child")
+	opts.All = false
+	opts.MemberIDs = []int64{members[0].ID, members[1].ID}
+	p, err := f.r.Preview(ctx, opts)
+	if err != nil || p.SelectedMembers != 1 || p.ExpandedMembers != 0 {
+		t.Fatal(p.SelectedMembers, p.ExpandedMembers, err)
+	}
+	if j := f.run(t, opts); j.State != domain.Succeeded {
+		t.Fatal(j)
+	}
+}

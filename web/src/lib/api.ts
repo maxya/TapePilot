@@ -162,8 +162,8 @@ export type AuditEvent = {
   id: number;
   actor: string;
   action: string;
-  details: string;
-  timestamp: string;
+  object: string;
+  created_at: string;
 };
 export type ExportRecord = {
   id: string;

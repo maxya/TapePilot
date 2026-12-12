@@ -32,9 +32,13 @@ func Latest(s store.Schedule, now time.Time) (Slot, bool, error) {
 	local := now.In(location)
 	year, month, day := local.Date()
 	date := time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
-	var created time.Time
-	if s.CreatedAt != "" {
-		created, e = time.Parse(time.RFC3339Nano, s.CreatedAt)
+	var effective time.Time
+	start := s.UpdatedAt
+	if start == "" {
+		start = s.CreatedAt
+	}
+	if start != "" {
+		effective, e = time.Parse(time.RFC3339Nano, start)
 		if e != nil {
 			return Slot{}, false, e
 		}
@@ -48,7 +52,7 @@ func Latest(s store.Schedule, now time.Time) (Slot, bool, error) {
 		if !ok || due.After(now) {
 			continue
 		}
-		if !created.IsZero() && due.Before(created) {
+		if due.Before(effective) {
 			return Slot{}, false, nil
 		}
 		return Slot{candidateDate.Format("2006-01-02") + "T" + s.LocalTime, due}, true, nil

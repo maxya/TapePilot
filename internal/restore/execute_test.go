@@ -413,3 +413,17 @@ func TestPreviewRejectsInsufficientSpaceWithoutMediaOrFilesystemChanges(t *testi
 		}
 	}
 }
+
+func TestRestoreLeaseCloseFailurePreventsExtraction(t *testing.T) {
+	f := fixtureRestore(t, false)
+	if err := f.drive.SetFaults(sim.Faults{FailLeaseClose: true}); err != nil {
+		t.Fatal(err)
+	}
+	j := f.run(t, f.options("untrusted"))
+	if j.State != domain.Failed {
+		t.Fatal(j.State)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, "output", "untrusted")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+}

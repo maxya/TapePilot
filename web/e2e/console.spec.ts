@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import {
+  cp,
   mkdtemp,
   readFile,
   writeFile,
@@ -66,7 +67,6 @@ async function availablePort(port: number) {
   });
 }
 test.beforeAll(async () => {
-  await availablePort(8788);
   await availablePort(18789);
   fixture = await mkdtemp(path.join(tmpdir(), "tapepilot-browser-"));
   const env = {
@@ -87,9 +87,36 @@ test.beforeAll(async () => {
     { cwd: repo, env, timeout: 120000 },
   );
   await execute(
+    process.execPath,
+    [path.join(repo, "web/node_modules/vite/bin/vite.js"), "build"],
+    { cwd: path.join(repo, "web"), env, timeout: 120000 },
+  );
+  // Exercise the native static handler and API on one loopback origin.
+  // Stage generated assets outside the checkout, as in build-native.sh.
+  const stage = path.join(fixture, "build");
+  await mkdir(stage);
+  for (const name of ["cmd", "internal", "go.mod", "go.sum"]) {
+    await cp(path.join(repo, name), path.join(stage, name), {
+      recursive: true,
+    });
+  }
+  await cp(
+    path.join(repo, "web/build"),
+    path.join(stage, "internal/webui/assets"),
+    { recursive: true },
+  );
+  await execute(
     "go",
-    ["build", "-o", path.join(fixture, "tapepilot"), "./cmd/tapepilot"],
-    { cwd: repo, env, timeout: 120000 },
+    [
+      "build",
+      "-buildvcs=false",
+      "-tags",
+      "embedui",
+      "-o",
+      path.join(fixture, "tapepilot"),
+      "./cmd/tapepilot",
+    ],
+    { cwd: stage, env, timeout: 120000 },
   );
   await mkdir(path.join(fixture, "source/documents"));
   await writeFile(
@@ -104,27 +131,7 @@ test.beforeAll(async () => {
     { cwd: repo, env, stdio: "ignore" },
   );
   children.push(backend);
-  await ready("http://127.0.0.1:8788/api/v1/health", backend);
-  await execute(
-    process.execPath,
-    [path.join(repo, "web/node_modules/vite/bin/vite.js"), "build"],
-    { cwd: path.join(repo, "web"), env, timeout: 120000 },
-  );
-  const web = spawn(
-    process.execPath,
-    [
-      path.join(repo, "web/node_modules/vite/bin/vite.js"),
-      "preview",
-      "--host",
-      "127.0.0.1",
-      "--port",
-      "18789",
-      "--strictPort",
-    ],
-    { cwd: path.join(repo, "web"), env, stdio: "ignore" },
-  );
-  children.push(web);
-  await ready(origin, web);
+  await ready(origin, backend);
 });
 test.afterAll(async () => {
   for (const child of children.reverse()) await stop(child);
@@ -346,7 +353,27 @@ test.describe.serial("real simulator console", () => {
       page.getByLabel("Select example.txt", { exact: true }),
     ).toBeChecked();
     await page.getByLabel("Restore root", { exact: true }).selectOption("out");
-    await page.getByLabel("New destination name").fill("browser-selected");
+    const destination = page.getByLabel("New destination name");
+    const preview = page.getByRole("button", {
+      name: "Preview restore",
+      exact: true,
+    });
+    await destination.fill("outdated-selection");
+    await page.route(
+      "**/api/v1/restores/plan",
+      async (route) => {
+        const response = await route.fetch();
+        await destination.fill("browser-selected");
+        await route.fulfill({ response });
+      },
+      { times: 1 },
+    );
+    await preview.click();
+    await expect(preview).toBeEnabled();
+    await expect(destination).toHaveValue("browser-selected");
+    await expect(
+      page.getByRole("region", { name: "Restore preview" }),
+    ).toHaveCount(0);
     await page
       .getByRole("button", { name: "Preview restore", exact: true })
       .click();
@@ -478,6 +505,13 @@ test.describe.serial("real simulator console", () => {
       page.getByRole("button", { name: "Enable schedule", exact: true }),
     ).toBeVisible();
     await nav(page, "System");
+    const audit = page.getByRole("region", { name: "Audit log" });
+    await audit.getByRole("button", { name: "Load audit events" }).click();
+    await expect(audit.locator("time").first()).toHaveAttribute(
+      "datetime",
+      /^\d{4}-\d{2}-\d{2}T/,
+    );
+    await expect(audit).toContainText("admin");
     await expect(
       page.getByRole("region", { name: "Email settings" }),
     ).toContainText("Email delivery is disabled");

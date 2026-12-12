@@ -105,6 +105,27 @@ func TestOperationsAuthenticatedProfileScheduleAndInbox(t *testing.T) {
 	if created.Code != 201 {
 		t.Fatal(created.Code, created.Body.String())
 	}
+	verify := operationsRequest(handler, "POST", "/api/v1/schedules", strings.Replace(scheduleJSON, "{", `{"operation":"VERIFY",`, 1), cookie, session.CSRF)
+	var scheduled store.Schedule
+	if verify.Code != 201 || json.Unmarshal(verify.Body.Bytes(), &scheduled) != nil || scheduled.Operation != domain.Verify {
+		t.Fatal(verify.Code, verify.Body.String())
+	}
+	for _, tc := range []struct {
+		method, path, data string
+		status             int
+	}{
+		{"POST", "/api/v1/schedules", strings.Replace(scheduleJSON, "{", `{"operation":"",`, 1), 400},
+		{"POST", "/api/v1/schedules", strings.Replace(scheduleJSON, profile.ID, uuid.NewString(), 1), 404},
+		{"PATCH", "/api/v1/schedules/" + scheduled.ID, `{"revision":1,"operation":""}`, 400},
+		{"PATCH", "/api/v1/schedules/" + scheduled.ID, `{"revision":1,"profile_id":"` + uuid.NewString() + `"}`, 404},
+	} {
+		if w := operationsRequest(handler, tc.method, tc.path, tc.data, cookie, session.CSRF); w.Code != tc.status {
+			t.Errorf("%s %s got %d want %d", tc.method, tc.path, w.Code, tc.status)
+		}
+	}
+	if current, err := db.Schedule(ctx, scheduled.ID); err != nil || current.Operation != domain.Verify || current.Revision != 1 {
+		t.Error("invalid edit changed verification schedule", current, err)
+	}
 	if w := operationsRequest(handler, "POST", "/api/v1/schedules", strings.Replace(scheduleJSON, "America/Chicago", "Local", 1), cookie, session.CSRF); w.Code != 400 {
 		t.Fatal("host timezone accepted", w.Code)
 	}
@@ -149,5 +170,23 @@ func TestOperationsAuthenticatedProfileScheduleAndInbox(t *testing.T) {
 	}
 	if w := operationsRequest(handler, "GET", "/api/v1/audit?limit=1&limit=200", "", cookie, ""); w.Code != 400 {
 		t.Fatal("duplicate query parameter accepted")
+	}
+	for _, path := range []string{"/api/v1/audit", "/api/v1/notifications"} {
+		if w := operationsRequest(handler, "GET", path+"?before=0&after=0", "", cookie, ""); w.Code != 400 {
+			t.Error("conflicting cursors accepted")
+		}
+	}
+	cursor := "0"
+	for i := len(entries) - 1; i >= 0; i-- {
+		w := operationsRequest(handler, "GET", "/api/v1/audit?before="+cursor+"&limit=1", "", cookie, "")
+		var page []store.AuditEntry
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page) != 1 || page[0] != entries[i] {
+			t.Fatal("incorrect newest-first page", w.Code, page)
+		}
+		cursor = strconv.FormatInt(page[0].ID, 10)
+	}
+	w := operationsRequest(handler, "GET", "/api/v1/notifications?before="+strconv.FormatInt(notifications[0].ID, 10), "", cookie, "")
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != "[]" {
+		t.Fatal("notification cursor was not exclusive", w.Code)
 	}
 }

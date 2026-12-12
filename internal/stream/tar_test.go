@@ -328,3 +328,30 @@ func TestTarNonzeroAfterSourceMutation(t *testing.T) {
 		t.Fatal("producer mutation cause lost", e)
 	}
 }
+
+type expiringSink struct {
+	sink
+	plan *source.Plan
+}
+
+func (s *expiringSink) WriteRecord(ctx context.Context, b []byte) error {
+	s.plan.ExpiresAt = time.Now().Add(-time.Second)
+	return s.sink.WriteRecord(ctx, b)
+}
+func TestActiveTransferCanFinishAfterPlanExpiry(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "file"), []byte("payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := source.Create(t.Context(), []source.Root{{ID: "s", Path: root}}, "s", "", t.TempDir(), nil, source.DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if _, err := Produce(t.Context(), p, &expiringSink{plan: p}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Produce(t.Context(), p, &sink{}); !errors.Is(err, source.ErrChanged) {
+		t.Fatal("expired plan reused", err)
+	}
+}

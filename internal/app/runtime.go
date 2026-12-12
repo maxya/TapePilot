@@ -12,17 +12,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 )
 
 type Runtime struct {
-	selectionMu sync.Mutex
-	Settings    config.Settings
-	Store       *store.Store
-	Drive       *sim.Drive
-	Sources     []source.Root
-	Spool       string
+	Settings config.Settings
+	Store    *store.Store
+	Drive    *sim.Drive
+	Sources  []source.Root
+	Spool    string
 }
 
 func Open(ctx context.Context, c config.Settings) (*Runtime, error) {
@@ -68,24 +66,26 @@ func Open(ctx context.Context, c config.Settings) (*Runtime, error) {
 	return r, nil
 }
 func (r *Runtime) Insert(id string) error {
-	r.selectionMu.Lock()
-	defer r.selectionMu.Unlock()
-	if err := r.Drive.Insert(id); err != nil {
-		return err
-	}
-	temp, err := os.CreateTemp(r.Settings.StateDir, ".selection-")
+	err := r.Drive.InsertWithSelection(id, func() error {
+		temp, err := os.CreateTemp(r.Settings.StateDir, ".selection-")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(temp.Name())
+		_, writeErr := temp.WriteString(id + "\n")
+		closeErr := errors.Join(temp.Sync(), temp.Close())
+		if err = errors.Join(writeErr, closeErr); err != nil {
+			return err
+		}
+		return os.Rename(temp.Name(), filepath.Join(r.Settings.StateDir, "simulator-selection"))
+	})
 	if err != nil {
 		return err
 	}
-	defer os.Remove(temp.Name())
-	_, writeErr := temp.WriteString(id + "\n")
-	closeErr := errors.Join(temp.Sync(), temp.Close())
-	if err = errors.Join(writeErr, closeErr); err != nil {
-		return err
-	}
-	if err = os.Rename(temp.Name(), filepath.Join(r.Settings.StateDir, "simulator-selection")); err != nil {
-		return err
-	}
+	return r.syncSelection()
+}
+
+func (r *Runtime) syncSelection() error {
 	d, err := os.Open(r.Settings.StateDir)
 	if err != nil {
 		return err
@@ -106,15 +106,15 @@ func readSelection(path string) ([]byte, error) {
 	return b, errors.Join(err, f.Close())
 }
 
-func (r *Runtime) clearSelection() error {
-	r.selectionMu.Lock()
-	defer r.selectionMu.Unlock()
-	if err := os.Remove(filepath.Join(r.Settings.StateDir, "simulator-selection")); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	d, err := os.Open(r.Settings.StateDir)
+func (r *Runtime) unload(ctx context.Context, l *sim.Lease) error {
+	err := l.UnloadWithSelection(ctx, func() error {
+		if err := os.Remove(filepath.Join(r.Settings.StateDir, "simulator-selection")); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	return errors.Join(d.Sync(), d.Close())
+	return r.syncSelection()
 }

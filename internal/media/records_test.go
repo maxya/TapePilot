@@ -34,3 +34,19 @@ func TestFileBoundary(t *testing.T) {
 		}
 	}
 }
+
+type missingMark struct{ records }
+
+func (r *missingMark) ReadRecord(ctx context.Context, b []byte) (int, tape.RecordKind, error) {
+	if len(r.records) == 0 {
+		return 0, 0, io.EOF
+	}
+	return r.records.ReadRecord(ctx, b)
+}
+
+func TestFileReaderRequiresExplicitFilemark(t *testing.T) {
+	r := &missingMark{records{tape.Data}}
+	if _, err := io.Copy(io.Discard, NewFileReader(t.Context(), r)); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatal(err)
+	}
+}

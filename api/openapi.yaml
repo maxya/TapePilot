@@ -1531,14 +1531,25 @@ paths:
               schema:
                 $ref: '#/components/schemas/OperationalError'
       parameters:
+      - name: before
+        in: query
+        description: Return descending IDs below this ID. Zero starts at the newest. Cannot be combined with after.
+        schema:
+          type: integer
+          minimum: 0
       - name: after
         in: query
+        description: Return ascending IDs above this ID. Defaults to zero when neither cursor is supplied.
         schema:
-          type: string
+          type: integer
+          minimum: 0
       - name: limit
         in: query
         schema:
-          type: string
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 100
   /api/v1/notifications/{id}/read:
     post:
       summary: Mark notification read
@@ -1595,14 +1606,25 @@ paths:
               schema:
                 $ref: '#/components/schemas/OperationalError'
       parameters:
+      - name: before
+        in: query
+        description: Return descending IDs below this ID. Zero starts at the newest. Cannot be combined with after.
+        schema:
+          type: integer
+          minimum: 0
       - name: after
         in: query
+        description: Return ascending IDs above this ID. Defaults to zero when neither cursor is supplied.
         schema:
-          type: string
+          type: integer
+          minimum: 0
       - name: limit
         in: query
         schema:
-          type: string
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 100
   /api/v1/volumes/{id}/recovery-descriptor:
     get:
       summary: Download portable recovery descriptor

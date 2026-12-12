@@ -59,7 +59,7 @@ func (s *Store) SetVolumeState(ctx context.Context, id string, state domain.Medi
 		return ErrEvidence
 	}
 	return s.transaction(ctx, func(tx *sql.Tx) error {
-		r, err := tx.ExecContext(ctx, "UPDATE volumes SET state=? WHERE id=?", state, id)
+		r, err := tx.ExecContext(ctx, "UPDATE volumes SET state=CASE WHEN state='SEALED' THEN state ELSE ? END WHERE id=?", state, id)
 		if err != nil {
 			return err
 		}
@@ -444,4 +444,40 @@ func (s *Store) ArchiveCount(ctx context.Context, volume string) (int64, error) 
 	var count int64
 	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM archives WHERE volume_id=?", volume).Scan(&count)
 	return count, err
+}
+
+// CheckAppendHistory compares a finalized scan against the catalog in file order.
+// A valid shorter or divergent chain must never authorize a new write.
+func (s *Store) CheckAppendHistory(ctx context.Context, jobID string, v Volume, scanned []media.ArchiveEntry) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, sequence, data_file_index, commit_file_index, stream_bytes, sha256, commit_sha256
+		FROM archives WHERE volume_id=? ORDER BY data_file_index`, v.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	i := 0
+	for rows.Next() {
+		var a media.ArchiveEntry
+		if err := rows.Scan(&a.ArchiveID, &a.Sequence, &a.DataFileIndex, &a.CommitFileIndex, &a.DataStreamBytes, &a.DataSHA256, &a.CommitSHA256); err != nil {
+			return err
+		}
+		if i == len(scanned) || !sameArchiveEvidence(a, scanned[i]) {
+			return ManagedReadMismatch(jobID, v.ID, v.HeaderSHA256, 2*int64(i)+1, true, ErrEvidence)
+		}
+		i++
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if i != len(scanned) {
+		// Additional pairs require read-only import before append.
+		return ErrEvidence
+	}
+	return nil
+}
+
+func sameArchiveEvidence(a, b media.ArchiveEntry) bool {
+	return a.ArchiveID == b.ArchiveID && a.Sequence == b.Sequence &&
+		a.DataFileIndex == b.DataFileIndex && a.CommitFileIndex == b.CommitFileIndex &&
+		a.DataStreamBytes == b.DataStreamBytes && a.DataSHA256 == b.DataSHA256 && a.CommitSHA256 == b.CommitSHA256
 }

@@ -197,7 +197,7 @@ func (s *Store) Transition(ctx context.Context, id string, version int64, to dom
 			j.CompletedAt = completed.(string)
 		}
 		if to == domain.RecoveryRequired {
-			if _, err = tx.ExecContext(ctx, "UPDATE volumes SET state='QUARANTINED' WHERE id IN(SELECT volume_id FROM write_intents WHERE job_id=?)", id); err != nil {
+			if _, err = tx.ExecContext(ctx, "UPDATE volumes SET state='QUARANTINED' WHERE state!='SEALED' AND id IN(SELECT volume_id FROM write_intents WHERE job_id=?)", id); err != nil {
 				return err
 			}
 		}
@@ -294,7 +294,7 @@ func (s *Store) Reconcile(ctx context.Context) error {
 				return err
 			}
 			if uncertain != 0 {
-				if _, err = tx.ExecContext(ctx, "UPDATE volumes SET state='QUARANTINED' WHERE id IN(SELECT volume_id FROM write_intents WHERE job_id=?)", j.id); err != nil {
+				if _, err = tx.ExecContext(ctx, "UPDATE volumes SET state='QUARANTINED' WHERE state!='SEALED' AND id IN(SELECT volume_id FROM write_intents WHERE job_id=?)", j.id); err != nil {
 					return err
 				}
 			}

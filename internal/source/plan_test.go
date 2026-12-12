@@ -131,3 +131,52 @@ func TestInvalidLinkAndCustomLimits(t *testing.T) {
 		t.Fatal("scanner bounds exceeded")
 	}
 }
+
+func TestRejectedPlanRemovesPrivateData(t *testing.T) {
+	root, spool := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a"), []byte("payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(root, "b"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Create(t.Context(), []Root{{"s", root}}, "s", "", spool, nil, DefaultLimits()); !errors.Is(err, ErrUnsafe) {
+		t.Fatal(err)
+	}
+	if files, err := os.ReadDir(spool); err != nil || len(files) != 0 {
+		t.Fatalf("private plan left behind: %d, %v", len(files), err)
+	}
+}
+
+func TestSelectedSubtreeCountsParentDepth(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "a/b/c"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	limits := DefaultLimits()
+	limits.Depth = 2
+	if p, err := Create(t.Context(), []Root{{"s", root}}, "s", "a/b", t.TempDir(), nil, limits); !errors.Is(err, ErrLimit) {
+		p.Close()
+		t.Fatal(err)
+	}
+}
+
+func TestPlanRejectsTruncatedTarSelection(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"a", "b"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := Create(t.Context(), []Root{{"s", root}}, "s", "", t.TempDir(), nil, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if err := os.Truncate(filepath.Join(p.Directory, "paths.nul"), 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Validate(t.Context()); !errors.Is(err, ErrChanged) {
+		t.Fatal("incomplete selection accepted", err)
+	}
+}

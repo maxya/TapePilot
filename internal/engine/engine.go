@@ -115,7 +115,26 @@ func decodeOptions(raw []byte, dest any) error {
 	}
 	return nil
 }
-func (e *Engine) Execute(ctx context.Context, j store.Job) (resultErr error) {
+
+// The publication belongs to one execution. It can run only after the plan,
+// lease and progress reporter have all finished without error.
+type writeExecution struct {
+	*Engine
+	publish func() error
+}
+
+func (e *Engine) Execute(ctx context.Context, j store.Job) error {
+	run := writeExecution{Engine: e}
+	if err := run.prepare(ctx, j); err != nil {
+		return err
+	}
+	if run.publish == nil {
+		return store.ErrEvidence
+	}
+	return run.publish()
+}
+
+func (e *writeExecution) prepare(ctx context.Context, j store.Job) (resultErr error) {
 	if e.Store == nil || e.Drive == nil || j.State != domain.Preflight {
 		return ErrPolicy
 	}
@@ -165,7 +184,7 @@ func (e *Engine) verifying(ctx context.Context, j store.Job) (store.Job, error) 
 	return e.Store.Transition(ctx, j.ID, j.Version, domain.Verifying, "readback", "")
 }
 func digest(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
-func (e *Engine) initialize(ctx context.Context, j store.Job, v store.Volume, l *sim.Lease, reporter *progress.Reporter) error {
+func (e *writeExecution) initialize(ctx context.Context, j store.Job, v store.Volume, l *sim.Lease, reporter *progress.Reporter) error {
 	var options InitOptions
 	if err := decodeOptions(j.Options, &options); err != nil {
 		return err
@@ -219,7 +238,7 @@ func (e *Engine) initialize(ctx context.Context, j store.Job, v store.Volume, l 
 	if err != nil {
 		return err
 	}
-	if err = e.writeMetadata(ctx, l, permit, raw, "header", reporter); err != nil {
+	if err = e.writeMetadata(ctx, l, intent, permit, raw, "header", reporter); err != nil {
 		return err
 	}
 	j, err = e.verifying(ctx, j)
@@ -250,13 +269,26 @@ func (e *Engine) initialize(ctx context.Context, j store.Job, v store.Volume, l 
 	if err != nil {
 		return err
 	}
-	return e.Store.PublishInitializedVolume(ctx, j.ID, store.Verification{Metadata: metadata, JobID: j.ID, Basis: "WRITE_READBACK", ExpectedSHA256: digest(raw), ActualSHA256: scanned.Header.SHA256, ExpectedBytes: int64(len(raw)), ActualBytes: scanned.Header.Bytes, IdentityValid: true, FormatValid: true})
+	e.publish = func() error {
+		return e.Store.PublishInitializedVolume(ctx, j.ID, store.Verification{Metadata: metadata, JobID: j.ID, Basis: "WRITE_READBACK", ExpectedSHA256: digest(raw), ActualSHA256: scanned.Header.SHA256, ExpectedBytes: int64(len(raw)), ActualBytes: scanned.Header.Bytes, IdentityValid: true, FormatValid: true})
+	}
+	return nil
 }
-func (e *Engine) writeMetadata(ctx context.Context, l *sim.Lease, permit tape.WritePermit, raw []byte, phase string, reporter *progress.Reporter) error {
+func (e *Engine) openWriter(ctx context.Context, l *sim.Lease, intent string, permit tape.WritePermit) (tape.RecordWriter, error) {
+	obs, err := l.Observe(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return e.Store.OpenSimulatorWriter(ctx, intent, obs, func() (tape.RecordWriter, error) {
+		return l.OpenWriter(ctx, permit)
+	})
+}
+
+func (e *Engine) writeMetadata(ctx context.Context, l *sim.Lease, intent string, permit tape.WritePermit, raw []byte, phase string, reporter *progress.Reporter) error {
 	if err := e.step("before_" + phase + "_open"); err != nil {
 		return err
 	}
-	w, err := l.OpenWriter(ctx, permit)
+	w, err := e.openWriter(ctx, l, intent, permit)
 	if err != nil {
 		return err
 	}
@@ -267,7 +299,7 @@ func (e *Engine) writeMetadata(ctx context.Context, l *sim.Lease, permit tape.Wr
 	closeErr := w.CloseAndFlush()
 	return errors.Join(pumpErr, closeErr, e.step("after_"+phase+"_close"))
 }
-func (e *Engine) backup(ctx context.Context, j store.Job, v store.Volume, l *sim.Lease, reporter *progress.Reporter) (resultErr error) {
+func (e *writeExecution) backup(ctx context.Context, j store.Job, v store.Volume, l *sim.Lease, reporter *progress.Reporter) (resultErr error) {
 	var options BackupOptions
 	if err := decodeOptions(j.Options, &options); err != nil {
 		return err
@@ -280,6 +312,9 @@ func (e *Engine) backup(ctx context.Context, j store.Job, v store.Volume, l *sim
 	}
 	scan, err := volume.Scan(ctx, l, volume.Visitor{})
 	if err != nil {
+		if scan.Volume.VolumeID == v.ID && scan.Header.SHA256 == v.HeaderSHA256 && volume.ConfirmedTailDamage(err) {
+			return store.ManagedReadMismatch(j.ID, v.ID, v.HeaderSHA256, 2*scan.Pairs+1, true, err)
+		}
 		return err
 	}
 	if scan.Volume.VolumeID != v.ID {
@@ -287,6 +322,9 @@ func (e *Engine) backup(ctx context.Context, j store.Job, v store.Volume, l *sim
 	}
 	if scan.Proof == nil || scan.Header.SHA256 != v.HeaderSHA256 {
 		return store.ErrEvidence
+	}
+	if err = e.Store.CheckAppendHistory(ctx, j.ID, v, scan.Archives); err != nil {
+		return err
 	}
 	if err = e.Store.CheckEnrollment(ctx, v.ID, scan.Proof.Observation.Drive, scan.Proof.Observation.Profile); err != nil {
 		return err
@@ -369,7 +407,7 @@ func (e *Engine) backup(ctx context.Context, j store.Job, v store.Volume, l *sim
 	if err = e.step("before_data_open"); err != nil {
 		return err
 	}
-	w, err := l.OpenWriter(ctx, permit)
+	w, err := e.openWriter(ctx, l, intent, permit)
 	if err != nil {
 		return err
 	}
@@ -408,7 +446,7 @@ func (e *Engine) backup(ctx context.Context, j store.Job, v store.Volume, l *sim
 	if err = reporter.Phase(ctx, progress.WritingCommit, nil); err != nil {
 		return err
 	}
-	if err = e.writeMetadata(ctx, l, permit, raw, "commit", reporter); err != nil {
+	if err = e.writeMetadata(ctx, l, intent, permit, raw, "commit", reporter); err != nil {
 		return err
 	}
 	j, err = e.verifying(ctx, j)
@@ -463,7 +501,7 @@ func (e *Engine) backup(ctx context.Context, j store.Job, v store.Volume, l *sim
 	if err = flush(); err != nil {
 		return err
 	}
-	if actual == nil || readback.Proof == nil || readback.Volume.VolumeID != v.ID || actual.Commit.ArchiveID != archiveID || actual.Commit.JobID != j.ID || actual.Data.SHA256 != commit.DataSHA256 || actual.Data.Bytes != written.Bytes || actual.CommitDigest.SHA256 != digest(raw) {
+	if actual == nil || readback.Pairs != sequence || readback.Proof == nil || readback.Volume.VolumeID != v.ID || actual.Commit.ArchiveID != archiveID || actual.Commit.JobID != j.ID || actual.Data.SHA256 != commit.DataSHA256 || actual.Data.Bytes != written.Bytes || actual.CommitDigest.SHA256 != digest(raw) {
 		return store.ErrEvidence
 	}
 	if err = reporter.Phase(ctx, progress.Publishing, nil); err != nil {
@@ -473,5 +511,8 @@ func (e *Engine) backup(ctx context.Context, j store.Job, v store.Volume, l *sim
 		return err
 	}
 	index := commit.CommitFileIndex
-	return e.Store.PublishArchive(ctx, j.ID, store.Archive{ID: archiveID, VolumeID: v.ID, JobID: j.ID, Sequence: sequence, DataIndex: commit.DataFileIndex, CommitIndex: &index, SourceLabel: options.SourceLabel, CreatedAt: commit.CreatedAt, StreamBytes: written.Bytes, SHA256: commit.DataSHA256, CommitSHA256: digest(raw), Integrity: domain.Verified, IntegrityBasis: "WRITE_READBACK", VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), RestoreEligible: false}, store.Verification{JobID: j.ID, ArchiveID: archiveID, Basis: "WRITE_READBACK", ExpectedSHA256: commit.DataSHA256, ActualSHA256: actual.Data.SHA256, ActualCommitSHA256: actual.CommitDigest.SHA256, ExpectedBytes: written.Bytes, ActualBytes: actual.Data.Bytes, IdentityValid: true, FormatValid: true})
+	e.publish = func() error {
+		return e.Store.PublishArchive(ctx, j.ID, store.Archive{ID: archiveID, VolumeID: v.ID, JobID: j.ID, Sequence: sequence, DataIndex: commit.DataFileIndex, CommitIndex: &index, SourceLabel: options.SourceLabel, CreatedAt: commit.CreatedAt, StreamBytes: written.Bytes, SHA256: commit.DataSHA256, CommitSHA256: digest(raw), Integrity: domain.Verified, IntegrityBasis: "WRITE_READBACK", VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), RestoreEligible: false}, store.Verification{JobID: j.ID, ArchiveID: archiveID, Basis: "WRITE_READBACK", ExpectedSHA256: commit.DataSHA256, ActualSHA256: actual.Data.SHA256, ActualCommitSHA256: actual.CommitDigest.SHA256, ExpectedBytes: written.Bytes, ActualBytes: actual.Data.Bytes, IdentityValid: true, FormatValid: true})
+	}
+	return nil
 }

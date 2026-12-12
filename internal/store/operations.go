@@ -184,10 +184,27 @@ type AuditEntry struct {
 }
 
 func (s *Store) ListAudit(ctx context.Context, after int64, limit int) ([]AuditEntry, error) {
-	if after < 0 || limit < 1 || limit > 200 {
+	return s.listAudit(ctx, after, limit, false)
+}
+
+// ListAuditBefore returns descending IDs, starting at the newest when before is zero.
+func (s *Store) ListAuditBefore(ctx context.Context, before int64, limit int) ([]AuditEntry, error) {
+	return s.listAudit(ctx, before, limit, true)
+}
+
+func (s *Store) listAudit(ctx context.Context, cursor int64, limit int, newest bool) ([]AuditEntry, error) {
+	if cursor < 0 || limit < 1 || limit > 200 {
 		return nil, ErrOperations
 	}
-	rows, e := s.db.QueryContext(ctx, "SELECT id,actor,action,object,created_at FROM audit_events WHERE id>? ORDER BY id LIMIT ?", after, limit)
+	const fields = "SELECT id,actor,action,object,created_at FROM audit_events"
+	query := fields + " WHERE id>? ORDER BY id LIMIT ?"
+	if newest {
+		query = fields + " WHERE id<? ORDER BY id DESC LIMIT ?"
+		if cursor == 0 {
+			query = fields + " ORDER BY id DESC LIMIT ?2"
+		}
+	}
+	rows, e := s.db.QueryContext(ctx, query, cursor, limit)
 	if e != nil {
 		return nil, e
 	}
@@ -213,10 +230,27 @@ type Notification struct {
 }
 
 func (s *Store) ListNotifications(ctx context.Context, after int64, limit int) ([]Notification, error) {
-	if after < 0 || limit < 1 || limit > 200 {
+	return s.listNotifications(ctx, after, limit, false)
+}
+
+// ListNotificationsBefore returns descending IDs, starting at the newest when before is zero.
+func (s *Store) ListNotificationsBefore(ctx context.Context, before int64, limit int) ([]Notification, error) {
+	return s.listNotifications(ctx, before, limit, true)
+}
+
+func (s *Store) listNotifications(ctx context.Context, cursor int64, limit int, newest bool) ([]Notification, error) {
+	if cursor < 0 || limit < 1 || limit > 200 {
 		return nil, ErrOperations
 	}
-	rows, e := s.db.QueryContext(ctx, "SELECT id,COALESCE(job_id,''),code,message,created_at,read_at FROM notifications WHERE id>? ORDER BY id LIMIT ?", after, limit)
+	const fields = "SELECT id,COALESCE(job_id,''),code,message,created_at,read_at FROM notifications"
+	query := fields + " WHERE id>? ORDER BY id LIMIT ?"
+	if newest {
+		query = fields + " WHERE id<? ORDER BY id DESC LIMIT ?"
+		if cursor == 0 {
+			query = fields + " ORDER BY id DESC LIMIT ?2"
+		}
+	}
+	rows, e := s.db.QueryContext(ctx, query, cursor, limit)
 	if e != nil {
 		return nil, e
 	}

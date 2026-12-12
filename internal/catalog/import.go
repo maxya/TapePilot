@@ -159,6 +159,7 @@ func (i *Importer) managed(ctx context.Context, job store.Job, options ImportOpt
 	stage := newStage(i.Store, job.ID)
 	defer func() { err = errors.Join(err, stage.discard(ctx)) }()
 	var imported string
+	var attempts []string
 	if e = reporter.Phase(ctx, progress.Readback, nil); e != nil {
 		return e
 	}
@@ -178,36 +179,35 @@ func (i *Importer) managed(ctx context.Context, job store.Job, options ImportOpt
 			return e
 		},
 		Member: func(_ int64, h *tar.Header) error { return stage.member(ctx, h, false) },
-		Pair: func(pair volume.Pair) error {
+		Pair: func(volume.Pair) error {
 			if e := stage.flush(ctx); e != nil {
 				return e
 			}
-			index := pair.Commit.CommitFileIndex
-			a := store.Archive{ID: pair.Commit.ArchiveID, VolumeID: pair.Commit.VolumeID, JobID: job.ID, Sequence: pair.Commit.Sequence, DataIndex: pair.Commit.DataFileIndex, CommitIndex: &index, SourceLabel: pair.Commit.SourceLabel, CreatedAt: pair.Commit.CreatedAt, StreamBytes: pair.Data.Bytes, SHA256: pair.Data.SHA256, CommitSHA256: pair.CommitDigest.SHA256, Integrity: domain.Verified, IntegrityBasis: "ON_MEDIA_MANIFEST", VerifiedAt: time.Now().UTC().Format(time.RFC3339Nano), RestoreEligible: false}
-			if e := i.Store.PublishImportedArchive(ctx, job.ID, stage.attempt, a); e != nil {
-				return e
-			}
+			attempts = append(attempts, stage.attempt)
 			stage.reset()
 			return nil
 		},
 	})
-	// Compare the observed contiguous prefix to an existing catalog as well.
-	// An early clean EOD can remove a whole pair without leaving a malformed TAR.
-	if imported != "" {
-		if e == nil {
-			count, countErr := i.Store.ArchiveCount(ctx, imported)
-			if countErr != nil {
-				e = countErr
-			} else if count > scanned.Pairs {
-				e = store.ManagedReadMismatch(job.ID, imported, scanned.Header.SHA256, 2*scanned.Pairs+1, true, store.ErrEvidence)
-			}
-		} else if (errors.Is(e, volume.ErrTail) && errors.Is(e, media.ErrFormat) && !errors.Is(e, media.ErrRead)) || errors.Is(e, store.ErrCollision) {
-			e = store.ManagedReadMismatch(job.ID, imported, scanned.Header.SHA256, 2*scanned.Pairs+1, true, e)
-		}
-	}
 	closeErr := lease.Close()
 	closed = true
 	err = errors.Join(e, closeErr)
+	// The reader may discover a damaged tail after many good pairs. Only
+	// publish those pairs after both closes and the final identity check.
+	if imported != "" && closeErr == nil && !errors.Is(e, volume.ErrFinalization) && !errors.Is(e, volume.ErrIdentity) {
+		publishErr := i.publishPrefix(ctx, job.ID, scanned, attempts)
+		if publishErr != nil {
+			err = errors.Join(err, publishErr)
+		} else if volume.ConfirmedTailDamage(e) {
+			err = store.ManagedReadMismatch(job.ID, imported, scanned.Header.SHA256, 2*scanned.Pairs+1, true, e)
+		} else if e == nil {
+			count, countErr := i.Store.ArchiveCount(ctx, imported)
+			if countErr != nil {
+				err = countErr
+			} else if count > scanned.Pairs {
+				err = store.ManagedReadMismatch(job.ID, imported, scanned.Header.SHA256, 2*scanned.Pairs+1, true, store.ErrEvidence)
+			}
+		}
+	}
 	if err != nil && imported != "" {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
@@ -218,6 +218,30 @@ func (i *Importer) managed(ctx context.Context, job store.Job, options ImportOpt
 	}
 	return err
 }
+
+func (i *Importer) publishPrefix(ctx context.Context, job string, scan volume.Result, attempts []string) error {
+	if len(attempts) != len(scan.Archives) {
+		return store.ErrEvidence
+	}
+	for n, entry := range scan.Archives {
+		a := store.Archive{
+			ID: entry.ArchiveID, VolumeID: scan.Volume.VolumeID, JobID: job, Sequence: entry.Sequence,
+			DataIndex: entry.DataFileIndex, CommitIndex: &entry.CommitFileIndex, SourceLabel: entry.SourceLabel,
+			CreatedAt: entry.CreatedAt, StreamBytes: entry.DataStreamBytes, SHA256: entry.DataSHA256,
+			CommitSHA256: entry.CommitSHA256, Integrity: domain.Verified, IntegrityBasis: entry.IntegrityBasis,
+			VerifiedAt: *entry.VerifiedAt,
+		}
+		err := i.Store.PublishImportedArchive(ctx, job, attempts[n], a)
+		if errors.Is(err, store.ErrCollision) {
+			return store.ManagedReadMismatch(job, a.VolumeID, scan.Header.SHA256, a.DataIndex, true, err)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (i *Importer) importLegacy(ctx context.Context, job store.Job, options ImportOptions, reporter *progress.Reporter) (err error) {
 	binding, e := legacy.Identify(ctx, i.LegacyRoots, options.SourceID, options.Profile, options.Confirmed)
 	if e != nil {
