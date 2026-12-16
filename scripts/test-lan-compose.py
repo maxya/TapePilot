@@ -117,7 +117,7 @@ def exercise(directory, cleanup):
         launcher.validate_environment(environment)
         fixture = directory / "fixture"
         fixture.mkdir(mode=0o700)
-        fixture_environment = {**environment, "GOTOOLCHAIN": "go1.26.11",
+        fixture_environment = {**environment, "GOTOOLCHAIN": "go1.26.12",
             "GOCACHE": environment.get("GOCACHE", "/tmp/tapepilot-go-cache"),
             "GOFLAGS": "-buildvcs=false", "TAPEPILOT_BROWSER_FIXTURE_DIR": str(fixture),
             "TAPEPILOT_BROWSER_ORIGIN": f"http://127.0.0.1:{environment['TAPEPILOT_PORT']}"}
