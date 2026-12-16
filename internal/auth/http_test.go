@@ -247,6 +247,34 @@ func TestSecureOriginAndCookie(t *testing.T) {
 		t.Fatal(w.Code, w.Header())
 	}
 }
+func TestLoopbackCookieCompatibility(t *testing.T) {
+	_, db, _ := fixture(t)
+	for _, origin := range []string{"http://localhost:8787", "http://127.0.0.1:8787", "http://[::1]:8787"} {
+		t.Run(origin, func(t *testing.T) {
+			a, err := New(db, origin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest(http.MethodGet, origin+"/api/v1/auth/session", nil)
+			w := httptest.NewRecorder()
+			a.Wrap(http.NotFoundHandler()).ServeHTTP(w, r)
+			cookies := w.Result().Cookies()
+			if w.Code != http.StatusOK || len(cookies) != 1 {
+				t.Fatalf("expected a loopback session cookie, got status %d", w.Code)
+			}
+			c := cookies[0]
+			if c.Secure || !c.HttpOnly || c.Name != cookieName || c.Domain != "" || c.Path != "/" || c.SameSite != http.SameSiteStrictMode {
+				t.Fatal("loopback HTTP must retain strict host-only session cookies without assuming browser secure-cookie exceptions")
+			}
+		})
+	}
+	for _, origin := range []string{"http://localhost.example:8787", "http://192.0.2.1:8787", "http://[::2]:8787"} {
+		if _, _, _, err := parseOrigin(origin); err == nil {
+			t.Errorf("cleartext non-loopback origin accepted: %s", origin)
+		}
+	}
+}
+
 func TestPasswordHashParametersAndRandomSalt(t *testing.T) {
 	first, err := PasswordHash(testPassword)
 	if err != nil {

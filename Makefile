@@ -1,4 +1,6 @@
-.PHONY: dev test test-race lint build compose-check demo-reset install
+.DEFAULT_GOAL := go-build
+
+.PHONY: dev test test-race lint build go-build compose-check demo-reset install
 dev:
 	docker compose up --build
 install:
@@ -12,8 +14,9 @@ lint:
 	test -z "$$(gofmt -l cmd internal tests)"
 	go vet ./...
 	cd web && npm run check && npm run lint
-build:
+go-build:
 	go build -o bin/tapepilot ./cmd/tapepilot
+build: go-build
 	cd web && npm run build
 compose-check:
 	docker compose config --quiet
